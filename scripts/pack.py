@@ -6,7 +6,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APPS = ("desktop", "files", "calc", "clock", "settings", "tasks", "browser")
+APPS = ("desktop", "files", "calc", "clock", "settings", "tasks", "browser", "shell")
 
 
 def section(data, name):

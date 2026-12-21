@@ -34,6 +34,25 @@ def has_text(screen, x, y, text):
     return True
 
 
+def read_text(screen, x, y, count):
+    """Read a single row of the guest's bitmap font for failure diagnostics."""
+    _, _, _, pixels = screen.split(b"\n", 3)
+    def pixel(col, row):
+        i = (row*640+col)*3
+        return pixels[i:i+3]
+    result = []
+    for col in range(count):
+        rows = []
+        for row in range(16):
+            bg = pixel(x-1, y+row)
+            rows.append(sum((0x80 >> bit) for bit in range(8)
+                            if pixel(x+col*8+bit, y+row) != bg))
+        candidates = range(32, 127)
+        best = min(candidates, key=lambda c: sum((rows[r] ^ FONT[c*16+r]).bit_count() for r in range(16)))
+        result.append(chr(best))
+    return "".join(result).rstrip()
+
+
 def untrusted_server(temp):
     openssl = shutil.which("openssl")
     if not openssl:
@@ -116,7 +135,8 @@ class Qmp:
         time.sleep(.3)
 
     def type_text(self, text):
-        punctuation = {".": "dot", "/": "slash", ":": ("shift", "semicolon"),
+        punctuation = {" ": "spc", ">": ("shift", "dot"), "|": ("shift", "backslash"),
+                       ".": "dot", "/": "slash", ":": ("shift", "semicolon"),
                        "-": "minus", "_": ("shift", "minus")}
         for char in text:
             key = punctuation.get(char, char)
@@ -155,6 +175,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--screenshots",type=Path)
     p.add_argument("--https",action="store_true")
+    p.add_argument("--quick-https",metavar="URL",help="Test one HTTPS URL immediately after boot")
+    p.add_argument("--quick-shell",action="store_true",help="Test shell commands immediately after boot")
     p.add_argument("--url",help="Verify a second HTTPS site using the address bar")
     p.add_argument("--tls-reject",action="store_true")
     p.add_argument("--measure-idle",action="store_true",help="Measure QEMU host CPU time for 10 seconds")
@@ -221,6 +243,42 @@ def main():
                     time.sleep(.5)
                 screen(name)
                 raise RuntimeError(f"Did not find {text!r} at ({x}, {y})")
+            if args.quick_shell:
+                qmp.key("f7")
+                expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
+                qmp.type_text("echo hello > note")
+                qmp.key("ret")
+                qmp.type_text("cat note")
+                qmp.key("ret")
+                expect_text(204, 207, "hello", "shell-output.ppm")
+                qmp.type_text("echo one | grep one")
+                qmp.key("ret")
+                expect_text(204, 239, "one", "shell-pipe.ppm")
+                print("Shell commands, output redirection and pipes passed")
+                return
+            if args.quick_https:
+                qmp.key("f6")
+                qmp.key("ctrl", "l")
+                qmp.type_text(args.quick_https)
+                qmp.key("ret")
+                deadline = time.monotonic() + 90
+                errors = ("Certificate verification failed", "Invalid certificate format",
+                          "System clock unavailable", "Certificate expired", "Certificate not valid yet",
+                          "Unknown certificate issuer", "Certificate chain rejected",
+                          "Certificate name mismatch", "TLS signature verification failed",
+                          "Unsupported TLS signature", "TLS handshake failed", "DNS timed out",
+                          "Server returned an HTTP error", "Page exceeds 128 KiB",
+                          "TLS response interrupted", "Only HTML and plain text are displayed")
+                while time.monotonic() < deadline:
+                    shot = qmp.screen(temp/"screen.ppm")
+                    if has_text(shot, 176, 172, "HTTPS verified"):
+                        print(f"Verified HTTPS: {args.quick_https}")
+                        return
+                    for error in errors:
+                        if has_text(shot, 176, 172, error):
+                            raise RuntimeError(f"{args.quick_https}: {error}")
+                    time.sleep(.5)
+                raise RuntimeError(f"HTTPS test timed out: {read_text(shot, 176, 172, 40)!r}")
             screen("desktop.ppm")
             qmp.move(-280, 225)
             qmp.click()
@@ -283,7 +341,7 @@ def main():
                 qmp.key("ctrl","l")
                 qmp.type_text(f"https://10.0.2.2:{port}/")
                 qmp.key("ret")
-                expect_text(176,172,"Certificate verification failed","tls-rejected.ppm",90)
+                expect_text(176,172,"Unknown certificate issuer","tls-rejected.ppm",90)
             qmp.key("f4")
             qmp.key("2")
             expect_text(357,196,"Slate","settings-saved.ppm")

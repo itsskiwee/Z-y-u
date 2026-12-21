@@ -30,6 +30,7 @@ struct Browser {
     current: String,
     page: page::Page,
     first: usize,
+    link_focus: Option<usize>,
     status: &'static [u8],
 }
 
@@ -45,6 +46,7 @@ impl Browser {
             current: String::new(),
             page: page::Page::plain(b"Enter an HTTPS address and press Go.", false),
             first: 0,
+            link_focus: None,
             status: b"Ready",
         }
     }
@@ -72,10 +74,14 @@ impl Browser {
             .take(page::ROWS)
             .enumerate()
         {
+            let focused = self.link_focus.is_some_and(|i| i == self.first + row);
+            if focused {
+                c.fill(12, 63 + row as u16 * 18, 418, 18, SELECT);
+            }
             c.text(
                 14,
                 64 + row as u16 * 18,
-                if line.link.is_empty() { BLACK } else { SELECT },
+                if focused { WHITE } else if line.link.is_empty() { BLACK } else { SELECT },
                 &line.text[..line.len],
             );
         }
@@ -86,6 +92,7 @@ impl Browser {
     fn go(&mut self, url: &str) {
         self.status = b"Connecting...";
         self.selected = false;
+        self.link_focus = None;
         self.draw();
         match http::load(url) {
             Ok((address, page)) => {
@@ -113,13 +120,31 @@ impl Browser {
     }
     fn key(&mut self, key: u8) {
         match key {
-            12 => self.selected = true, // Ctrl+L
-            b'\n' => self.navigate(),
-            0x80 => self.first = self.first.saturating_sub(1),
+            12 => { self.selected = true; self.link_focus = None; } // Ctrl+L
+            0x89 | 0x8a => { // Ctrl+J and Ctrl+K move between links.
+                if let Some(i) = self.page.next_link(self.link_focus, self.first, key == 0x89) {
+                    self.selected = false;
+                    self.link_focus = Some(i);
+                    if i < self.first { self.first = i; }
+                    if i >= self.first + page::ROWS { self.first = i + 1 - page::ROWS; }
+                }
+            }
+            b'\n' => {
+                if let Some(i) = self.link_focus {
+                    if let Ok(next) = http::follow(&self.current, &self.page.lines[i].link) {
+                        self.go(&next);
+                    }
+                } else {
+                    self.navigate();
+                }
+            }
+            0x80 => { self.link_focus = None; self.first = self.first.saturating_sub(1); }
             0x81 => {
+                self.link_focus = None;
                 self.first = (self.first + 1).min(self.page.lines.len().saturating_sub(page::ROWS))
             }
             8 => {
+                self.link_focus = None;
                 if self.selected {
                     self.len = 0;
                     self.selected = false;
@@ -128,6 +153,7 @@ impl Browser {
                 }
             }
             b if (33..=126).contains(&b) => {
+                self.link_focus = None;
                 if self.selected {
                     self.len = 0;
                     self.selected = false;

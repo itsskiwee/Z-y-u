@@ -1,6 +1,9 @@
 #![no_std]
 
 pub mod page;
+#[cfg(test)]
+#[allow(dead_code)]
+mod crypto;
 
 #[cfg(test)]
 mod tests {
@@ -44,5 +47,19 @@ mod tests {
     fn decodes_ampersands_in_links() {
         let page = Page::plain(b"<a href='/next?a=1&amp;b=2'>Next</a>", true);
         assert_eq!(page.lines[0].link, "/next?a=1&b=2");
+    }
+
+    #[test]
+    fn keyboard_link_navigation_skips_wrapped_lines() {
+        let page = Page::plain(
+            b"<p><a href='/one'>one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen</a></p><p><a href='/two'>second</a></p>",
+            true,
+        );
+        let first = page.next_link(None, 0, true).unwrap();
+        let second = page.next_link(Some(first), 0, true).unwrap();
+        assert_eq!(page.lines[first].link, "/one");
+        assert_eq!(page.lines[second].link, "/two");
+        assert_eq!(page.next_link(Some(second), 0, false), Some(first));
+        assert_eq!(page.next_link(Some(second), 0, true), None);
     }
 }

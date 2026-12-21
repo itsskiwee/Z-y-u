@@ -1,5 +1,5 @@
 extern crate alloc;
-use crate::{crypto::Provider, net::Network, page::Page};
+use crate::{crypto::{self, Provider}, net::Network, page::Page};
 use alloc::{
     format,
     string::{String, ToString},
@@ -157,9 +157,11 @@ fn request(address: &str) -> Result<Response> {
         .enable_rsa_signatures();
     tls.open(TlsContext::new(&config, Provider::new(url.host)))
         .map_err(|e| match e {
-            TlsError::InvalidCertificate | TlsError::InvalidSignature => {
-                &b"Certificate verification failed"[..]
+            TlsError::InvalidCertificate => {
+                crypto::certificate_error()
             }
+            TlsError::InvalidSignature => &b"TLS signature verification failed"[..],
+            TlsError::InvalidSignatureScheme => &b"Unsupported TLS signature"[..],
             _ => &b"TLS handshake failed"[..],
         })?;
     let path = if url.path.starts_with('?') {

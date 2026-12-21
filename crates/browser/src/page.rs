@@ -24,6 +24,36 @@ pub struct Page {
     pub lines: Vec<Line>,
 }
 impl Page {
+    /// Select the next or previous link, treating wrapped lines as one link.
+    pub fn next_link(&self, current: Option<usize>, first: usize, forward: bool) -> Option<usize> {
+        let same = |a: usize, b: usize| self.lines[a].link == self.lines[b].link;
+        let start = match (current, forward) {
+            (Some(i), true) => (i + 1..self.lines.len()).find(|&j| !same(i, j))?,
+            (Some(i), false) => {
+                let mut j = i;
+                while j > 0 && same(i, j - 1) { j -= 1; }
+                let mut k = j.checked_sub(1)?;
+                loop {
+                    if !self.lines[k].link.is_empty() { break; }
+                    k = k.checked_sub(1)?;
+                }
+                while k > 0 && same(k, k - 1) { k -= 1; }
+                return Some(k);
+            }
+            (None, true) => first.min(self.lines.len()),
+            (None, false) => {
+                let mut i = first.min(self.lines.len()).checked_sub(1)?;
+                loop {
+                    if !self.lines[i].link.is_empty() { break; }
+                    i = i.checked_sub(1)?;
+                }
+                while i > 0 && same(i, i - 1) { i -= 1; }
+                return Some(i);
+            }
+        };
+        (start..self.lines.len()).find(|&i| !self.lines[i].link.is_empty())
+    }
+
     pub fn plain(bytes: &[u8], html: bool) -> Self {
         let mut page = Self { lines: Vec::new() };
         page.lines.push(Line::new());

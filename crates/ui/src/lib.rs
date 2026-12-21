@@ -16,29 +16,33 @@ pub const RED: u8 = 12;
 pub const GREEN: u8 = 13;
 pub const FRAME_SIZE: usize = 1536;
 
-pub const APP_NAMES: [&[u8]; 6] = [
+pub const APP_COUNT: usize = 7;
+pub const APP_NAMES: [&[u8]; APP_COUNT] = [
     b"Files",
     b"Calculator",
     b"Clock",
     b"Settings",
     b"Tasks",
     b"Browser",
+    b"Shell",
 ];
-pub const COMMANDS: [&[u8]; 6] = [
+pub const COMMANDS: [&[u8]; APP_COUNT] = [
     b"files.elf",
     b"calc.elf",
     b"clock.elf",
     b"settings.elf",
     b"tasks.elf",
     b"browser.elf",
+    b"shell.elf",
 ];
-pub const SIZES: [(u16, u16); 6] = [
+pub const SIZES: [(u16, u16); APP_COUNT] = [
     (350, 260),
     (232, 252),
     (216, 120),
     (312, 172),
     (360, 260),
     (470, 330),
+    (444, 310),
 ];
 
 /// A complete, bounded display list. Coordinates are relative to the client.

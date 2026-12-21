@@ -134,6 +134,10 @@ impl Console {
                 0x1c => return Some(b'\n'),
                 0x35 => return Some(b'/'),
                 #[cfg(feature = "graphics")]
+                0x48 if self.ctrl != 0 => return Some(0x85),
+                0x50 if self.ctrl != 0 => return Some(0x86),
+                0x4b if self.ctrl != 0 => return Some(0x87),
+                0x4d if self.ctrl != 0 => return Some(0x88),
                 0x48 => return Some(0x80), // up
                 #[cfg(feature = "graphics")]
                 0x50 => return Some(0x81), // down
@@ -168,10 +172,16 @@ impl Console {
             0x1f if self.ctrl != 0 => return Some(19), // Ctrl+S
             #[cfg(feature = "graphics")]
             0x26 if self.ctrl != 0 => return Some(12), // Ctrl+L
+            #[cfg(feature = "graphics")]
+            0x24 if self.ctrl != 0 => return Some(0x8a), // Ctrl+K
+            #[cfg(feature = "graphics")]
+            0x25 if self.ctrl != 0 => return Some(0x89), // Ctrl+J
+            #[cfg(feature = "graphics")]
+            0x11 if self.ctrl != 0 => return Some(23), // Ctrl+W
             0x1c => return Some(b'\n'),
             0x0e => return Some(8),
             #[cfg(feature = "graphics")]
-            0x3b..=0x40 => return Some(0x90 + scan - 0x3b), // F1 through F6
+            0x3b..=0x41 => return Some(0x90 + scan - 0x3b), // F1 through F7
             #[cfg(feature = "programs")]
             0x31 if self.ctrl != 0 => return Some(14),
             #[cfg(feature = "programs")]

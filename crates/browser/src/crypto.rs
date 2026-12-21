@@ -1,8 +1,15 @@
 //! Certificate validation uses WebPKI and RustCrypto signature primitives.
 extern crate alloc;
 use alloc::vec::Vec;
+#[cfg(target_arch = "x86")]
 use aunivra_tiny_abi::user;
+#[cfg(all(test, not(target_arch = "x86")))]
+mod user {
+    pub fn random(_: &mut [u8]) -> Result<usize, i32> { Err(-1) }
+    pub fn epoch() -> u32 { 1_797_768_000 }
+}
 use core::time::Duration;
+use core::sync::atomic::{AtomicU8, Ordering};
 use embedded_tls::SignatureScheme;
 use embedded_tls::blocking::{
     Aes128GcmSha256, CertificateEntryRef, CertificateRef, CertificateVerifyRef, CryptoProvider,
@@ -18,6 +25,25 @@ use rustls_pki_types::{
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
 pub struct HardwareRng;
+static CERT_FAILURE: AtomicU8 = AtomicU8::new(0);
+
+pub fn certificate_error() -> &'static [u8] {
+    match CERT_FAILURE.load(Ordering::Relaxed) {
+        1 => b"Invalid certificate format",
+        2 => b"System clock unavailable",
+        3 => b"Certificate expired",
+        4 => b"Certificate not valid yet",
+        5 => b"Unknown certificate issuer",
+        6 => b"Certificate chain rejected",
+        7 => b"Certificate name mismatch",
+        _ => b"Certificate verification failed",
+    }
+}
+
+fn certificate_failure(code: u8) -> TlsError {
+    CERT_FAILURE.store(code, Ordering::Relaxed);
+    TlsError::InvalidCertificate
+}
 impl CryptoRng for HardwareRng {}
 impl RngCore for HardwareRng {
     fn next_u32(&mut self) -> u32 {
@@ -172,6 +198,23 @@ static ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
     &PSS512,
 ];
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instagram_chain_is_valid_at_capture_time() {
+        let leaf = CertificateDer::from(&include_bytes!("../../../tests/fixtures/instagram/0.der")[..]);
+        let intermediate = CertificateDer::from(&include_bytes!("../../../tests/fixtures/instagram/1.der")[..]);
+        let cert = webpki::EndEntityCert::try_from(&leaf).unwrap();
+        let time = UnixTime::since_unix_epoch(Duration::from_secs(1_797_768_000));
+        cert.verify_for_usage(ALGORITHMS, webpki_roots::TLS_SERVER_ROOTS,
+            &[intermediate], time, webpki::KeyUsage::server_auth(), None, None).unwrap();
+        cert.verify_is_valid_for_subject_name(&ServerName::try_from("www.instagram.com").unwrap()).unwrap();
+        assert!(cert.verify_is_valid_for_subject_name(&ServerName::try_from("evil.example").unwrap()).is_err());
+    }
+}
+
 pub struct Verifier<'a> {
     host: &'a str,
     leaf: Vec<u8>,
@@ -200,14 +243,14 @@ impl TlsVerifier<Aes128GcmSha256> for Verifier<'_> {
         cert: CertificateRef<'_>,
     ) -> Result<(), TlsError> {
         let Some(CertificateEntryRef::X509(leaf)) = cert.entries.first() else {
-            return Err(TlsError::InvalidCertificate);
+            return Err(certificate_failure(1));
         };
         if leaf.len() > 16384 {
-            return Err(TlsError::InvalidCertificate);
+            return Err(certificate_failure(1));
         }
         let leaf_der = CertificateDer::from(*leaf);
         let end =
-            webpki::EndEntityCert::try_from(&leaf_der).map_err(|_| TlsError::InvalidCertificate)?;
+            webpki::EndEntityCert::try_from(&leaf_der).map_err(|_| certificate_failure(1))?;
         let mut intermediates: [CertificateDer<'_>; 15] =
             core::array::from_fn(|_| CertificateDer::from(&[][..]));
         let mut n = 0;
@@ -222,8 +265,8 @@ impl TlsVerifier<Aes128GcmSha256> for Verifier<'_> {
             n += 1;
         }
         let epoch = user::epoch();
-        if epoch == 0 {
-            return Err(TlsError::InvalidCertificate);
+        if epoch == 0 || epoch >= u32::MAX - 16 {
+            return Err(certificate_failure(2));
         }
         let time = UnixTime::since_unix_epoch(Duration::from_secs(u64::from(epoch)));
         end.verify_for_usage(
@@ -235,10 +278,15 @@ impl TlsVerifier<Aes128GcmSha256> for Verifier<'_> {
             None,
             None,
         )
-        .map_err(|_| TlsError::InvalidCertificate)?;
+        .map_err(|error| certificate_failure(match error {
+            webpki::Error::CertExpired { .. } => 3,
+            webpki::Error::CertNotValidYet { .. } => 4,
+            webpki::Error::UnknownIssuer => 5,
+            _ => 6,
+        }))?;
         let name = ServerName::try_from(self.host).map_err(|_| TlsError::InvalidCertificate)?;
         end.verify_is_valid_for_subject_name(&name)
-            .map_err(|_| TlsError::InvalidCertificate)?;
+            .map_err(|_| certificate_failure(7))?;
         self.leaf.clear();
         self.leaf.extend_from_slice(leaf);
         self.transcript
@@ -276,6 +324,7 @@ pub struct Provider<'a> {
 }
 impl<'a> Provider<'a> {
     pub fn new(host: &'a str) -> Self {
+        CERT_FAILURE.store(0, Ordering::Relaxed);
         Self {
             rng: HardwareRng,
             verifier: Verifier::new(host),

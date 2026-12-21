@@ -82,30 +82,30 @@ impl Window {
 
 struct Desktop {
     buffers: *mut u8,
-    windows: [Window; 6],
-    order: [usize; 6],
+    windows: [Window; APP_COUNT],
+    order: [usize; APP_COUNT],
     menu: bool,
     mouse: (u16, u16),
     buttons: u8,
     drag: Option<(usize, u16, u16)>,
-    prefs: [u8; 2],
+    prefs: [u8; 3],
     time: [u8; 8],
 }
 
 static mut STATE: Desktop = Desktop {
     buffers: core::ptr::null_mut(),
-    windows: [const { Window::empty() }; 6],
-    order: [0, 1, 2, 3, 4, 5],
+    windows: [const { Window::empty() }; APP_COUNT],
+    order: [0, 1, 2, 3, 4, 5, 6],
     menu: false,
     mouse: (320, 240),
     buttons: 0,
     drag: None,
-    prefs: [1, 0],
+    prefs: [1, 0, 0],
     time: *b"00:00:00",
 };
 
-fn palette() {
-    let colors = [
+fn palette(prefs: [u8; 3]) {
+    let mut colors = [
         (0, 0, 0),
         (82, 79, 75),
         (135, 130, 124),
@@ -123,6 +123,21 @@ fn palette() {
         (230, 186, 70),
         (110, 104, 95),
     ];
+    if prefs[1] != 0 {
+        colors[DESKTOP as usize] = (64, 73, 94);
+    }
+    if prefs[2] != 0 {
+        colors[BLACK as usize] = (0, 0, 0);
+        colors[SHADOW as usize] = (45, 45, 45);
+        colors[BORDER as usize] = (75, 75, 75);
+        colors[FACE as usize] = (255, 255, 255);
+        colors[LIGHT as usize] = (255, 255, 255);
+        colors[WHITE as usize] = (255, 255, 255);
+        colors[MUTED as usize] = (0, 0, 0);
+        colors[TITLE as usize] = (0, 0, 0);
+        colors[DESKTOP as usize] = (0, 0, 0);
+        colors[SELECT as usize] = (0, 0, 0);
+    }
     for (i, (r, g, b)) in colors.into_iter().enumerate() {
         let _ = user::palette(i as u8, r, g, b);
     }
@@ -130,8 +145,8 @@ fn palette() {
 
 impl Desktop {
     fn preferences(&mut self) -> bool {
-        let mut p = [0; 2];
-        if user::read(b"data/prefs", &mut p) == Ok(2) {
+        let mut p = [1, 0, 0];
+        if matches!(user::read(b"data/prefs", &mut p), Ok(2 | 3)) {
             let changed = self.prefs != p;
             self.prefs = p;
             changed
@@ -150,7 +165,7 @@ impl Desktop {
         self.windows[i].minimized = false;
         if let Some(p) = self.order.iter().position(|&n| n == i) {
             self.order.copy_within(p + 1.., p);
-            self.order[5] = i;
+            self.order[APP_COUNT - 1] = i;
         }
     }
     fn open(&mut self, i: usize) {
@@ -187,18 +202,32 @@ impl Desktop {
         self.windows[i].key_len = 0;
     }
     fn key(&mut self, key: u8) {
-        if (0x90..=0x95).contains(&key) {
+        if key == 23 {
+            if let Some(i) = self.active() {
+                self.close(i);
+            }
+        } else if (0x85..=0x88).contains(&key) {
+            if let Some(i) = self.active() {
+                let w = &mut self.windows[i];
+                match key {
+                    0x85 => w.y = w.y.saturating_sub(10),
+                    0x86 => w.y = (w.y + 10).min(450 - SIZES[i].1),
+                    0x87 => w.x = w.x.saturating_sub(10),
+                    _ => w.x = (w.x + 10).min(640 - SIZES[i].0),
+                }
+            }
+        } else if (0x90..0x90 + APP_COUNT as u8).contains(&key) {
             self.open((key - 0x90) as usize);
         } else if self.menu {
             if key == 27 {
                 self.menu = false;
-            } else if (b'1'..=b'6').contains(&key) {
+            } else if (b'1'..b'1' + APP_COUNT as u8).contains(&key) {
                 self.open((key - b'1') as usize);
             }
         } else if key == 9 {
             if let Some(i) = self.active() {
-                let next = (0..6)
-                    .map(|n| (i + n + 1) % 6)
+                let next = (0..APP_COUNT)
+                    .map(|n| (i + n + 1) % APP_COUNT)
                     .find(|&j| self.windows[j].id != 0);
                 if let Some(j) = next {
                     self.focus(j);
@@ -214,8 +243,8 @@ impl Desktop {
                 self.menu = !self.menu;
                 return;
             }
-            for i in 0..6 {
-                let r = Rect::new(88 + i as u16 * 75, 453, 72, 24);
+            for i in 0..APP_COUNT {
+                let r = Rect::new(88 + i as u16 * 65, 453, 62, 24);
                 if r.contains(x, y) && self.windows[i].id != 0 {
                     if self.active() == Some(i) {
                         self.windows[i].minimized = true;
@@ -229,9 +258,9 @@ impl Desktop {
             return;
         }
         if self.menu {
-            if x < 180 && (270..450).contains(&y) {
-                let i = ((y - 270) / 30) as usize;
-                if i < 6 {
+            if x < 180 && (240..450).contains(&y) {
+                let i = ((y - 240) / 30) as usize;
+                if i < APP_COUNT {
                     self.open(i);
                 }
                 return;
@@ -273,7 +302,7 @@ impl Desktop {
         }
         if x < 76 {
             let i = (y / 66) as usize;
-            if i < 6 {
+            if i < APP_COUNT {
                 self.open(i);
             }
         }
@@ -311,7 +340,7 @@ impl Desktop {
         let buffers = unsafe { core::slice::from_raw_parts_mut(self.buffers, render::BUFFER_SIZE) };
         let mut r = Renderer::new(clip, buffers);
         r.fill(SCREEN, DESKTOP);
-        for i in 0..6 {
+        for i in 0..APP_COUNT {
             let y = 7 + i as u16 * 66;
             r.icon(i, 18, y);
             let name = APP_NAMES[i];
@@ -327,16 +356,16 @@ impl Desktop {
         r.bevel(BAR, false);
         r.bevel(Rect::new(3, 453, 79, 24), self.menu);
         r.text(10, 456, BLACK, b"Start");
-        for i in 0..6 {
+        for i in 0..APP_COUNT {
             if self.windows[i].id == 0 {
                 continue;
             }
-            let b = Rect::new(88 + i as u16 * 75, 453, 72, 24);
+            let b = Rect::new(88 + i as u16 * 65, 453, 62, 24);
             r.bevel(b, self.active() == Some(i));
-            let name = if i == 1 {
-                b"Calc" as &[u8]
-            } else {
-                APP_NAMES[i]
+            let name = match i {
+                1 => b"Calc" as &[u8],
+                3 => b"Setup",
+                _ => APP_NAMES[i],
             };
             r.text(b.x + 4, b.y + 3, BLACK, name);
         }
@@ -344,9 +373,9 @@ impl Desktop {
         let n = if self.prefs[0] != 0 { 8 } else { 5 };
         r.text(565, 456, BLACK, &self.time[..n]);
         if self.menu {
-            r.bevel(Rect::new(2, 270, 178, 180), false);
-            for i in 0..6 {
-                let y = 271 + i as u16 * 30;
+            r.bevel(Rect::new(2, 240, 178, 210), false);
+            for i in 0..APP_COUNT {
+                let y = 241 + i as u16 * 30;
                 r.icon(i, 9, y + 2);
                 r.text(40, y + 5, BLACK, APP_NAMES[i]);
             }
@@ -369,13 +398,10 @@ fn main(_: Args) -> u8 {
     let Ok(buffers) = (unsafe { user::pages(render::BUFFER_SIZE.div_ceil(4096)) }) else {
         return 1;
     };
-    palette();
     let d = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
     d.buffers = buffers;
     d.preferences();
-    if d.prefs[1] != 0 {
-        let _ = user::palette(DESKTOP, 64, 73, 94);
-    }
+    palette(d.prefs);
     d.time = clock_bytes(user::time(), d.prefs[0] != 0);
     d.paint(SCREEN);
     let _ = user::write(b"ZIYOU: DESKTOP_READY\n");
@@ -383,7 +409,7 @@ fn main(_: Args) -> u8 {
     loop {
         let mut repaint = false;
         let mut active = false;
-        for i in 0..6 {
+        for i in 0..APP_COUNT {
             if d.windows[i].id == 0 {
                 continue;
             }
@@ -397,12 +423,7 @@ fn main(_: Args) -> u8 {
                     let _ = user::write(b"\n");
                 }
                 if i == 3 && d.preferences() {
-                    let (r, g, b) = if d.prefs[1] == 0 {
-                        (48, 77, 79)
-                    } else {
-                        (64, 73, 94)
-                    };
-                    let _ = user::palette(DESKTOP, r, g, b);
+                    palette(d.prefs);
                     repaint = true;
                 }
                 if !d.windows[i].minimized {
@@ -440,7 +461,7 @@ fn main(_: Args) -> u8 {
         d.buttons = buttons;
         if let Ok(Some(key)) = user::key(false) {
             active = true;
-            if d.menu || key == 9 || (0x90..=0x95).contains(&key) {
+            if d.menu || key == 9 || key == 23 || (0x85..=0x88).contains(&key) || (0x90..0x90 + APP_COUNT as u8).contains(&key) {
                 repaint = true;
             }
             d.key(key);

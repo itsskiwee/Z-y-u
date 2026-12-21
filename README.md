@@ -30,10 +30,10 @@ It includes the image checksum. After rebuilding, run
 
 ## Desktop
 
-Open Files, Calculator, Clock, Settings, Tasks, and Browser from the desktop or
-Start menu. F1 through F6 open or focus them in that order. Tab cycles open
-windows. Drag a title bar to move a window, and use its title buttons to
-minimize or close it.
+Open Files, Calculator, Clock, Settings, Tasks, Browser, and Shell from the
+desktop or Start menu. F1 through F7 open or focus them in that order. Tab
+cycles open windows. Ctrl+arrow keys move the active window, and Ctrl+W closes
+it. You can also drag title bars and use their buttons to minimize or close.
 
 Files starts in the writable data volume. Press N to name a file, Enter to
 edit, and Ctrl+S to save. Enter opens a selected file, Escape returns to the
@@ -42,15 +42,23 @@ boot volume. The data volume currently supports 12 files of up to 4 KiB each.
 
 The calculator supports addition, subtraction, multiplication, and division
 with three decimal places. The clock reads the PC real-time clock. In Settings,
-1 toggles taskbar seconds and 2 changes the desktop color. Tasks lists process
+1 toggles taskbar seconds, 2 changes the desktop color, and 3 toggles high
+contrast. Tasks lists process
 pages and the free physical pages available to applications.
+
+Shell supports help, clear, pwd, cd, ls, cat, echo, cp, mv, rm, grep, find,
+ps, top, free, df, mount, history, and source. Up and down recall commands,
+and left and right move the cursor. Pipes and output redirection are bounded
+to 4 KiB. Scripts contain one command per line. The current filesystem has
+only the root and data directories.
 
 ## Browser
 
 Enter a hostname or HTTPS URL and press Enter or Go. Hostnames use HTTPS
 automatically. Ctrl+L selects the address, the arrow
 keys or scrollbar buttons move through the page, and clicking a linked line
-follows its link.
+follows its link. Ctrl+J and Ctrl+K select the next and previous links.
+Enter follows the selected link.
 
 The browser uses DNS, TCP, TLS 1.3, and WebPKI certificate validation with
 Mozilla trust roots. The PC clock must be set correctly in UTC. TLS requires
@@ -91,6 +99,7 @@ cargo test -p zi-browser --lib
 python scripts/make-font.py --check
 python tests/boot.py
 python tests/boot.py --https --url https://www.wikipedia.org/ --tls-reject
+python tests/boot.py --quick-shell
 python tests/boot.py --measure-idle
 ```
 
