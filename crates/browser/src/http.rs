@@ -221,7 +221,11 @@ pub fn load(address: &str) -> Result<(String, Page, bool)> {
     for _ in 0..6 {
         match request(&url)? {
             Response::Redirect(next) => url = next,
-            Response::Body(body, html, truncated) => return Ok((url, Page::plain(&body, html), truncated)),
+            Response::Body(body, html, truncated) => {
+                let page = Page::plain(&body, html);
+                let truncated = truncated || page.truncated;
+                return Ok((url, page, truncated));
+            }
         }
     }
     Err(b"Too many redirects")

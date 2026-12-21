@@ -60,7 +60,10 @@ def untrusted_server(temp):
     key, cert = temp/"key.pem", temp/"cert.pem"
     subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                     "-keyout", str(key), "-out", str(cert), "-days", "1",
-                    "-subj", "/CN=10.0.2.2", "-addext", "subjectAltName=IP:10.0.2.2"],
+                    "-subj", "/CN=10.0.2.2", "-addext", "subjectAltName=IP:10.0.2.2",
+                    "-addext", "basicConstraints=critical,CA:FALSE",
+                    "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
+                    "-addext", "extendedKeyUsage=serverAuth"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
@@ -142,7 +145,8 @@ class Qmp:
             key = punctuation.get(char, char)
             keys = key if isinstance(key, tuple) else (key,)
             self.call("send-key", keys=[{"type":"qcode","data":k} for k in keys])
-            time.sleep(.15)
+            # The guest renders each keystroke on a slow VGA adapter.
+            time.sleep(.4)
 
     def mouse_command(self, command):
         result = self.call("human-monitor-command", **{"command-line": command})
@@ -177,6 +181,8 @@ def main():
     p.add_argument("--https",action="store_true")
     p.add_argument("--quick-https",metavar="URL",help="Test one HTTPS URL immediately after boot")
     p.add_argument("--quick-shell",action="store_true",help="Test shell commands immediately after boot")
+    p.add_argument("--quick-reject",action="store_true",help="Test rejection of an untrusted TLS certificate")
+    p.add_argument("--quick-power", choices=("shutdown", "reboot"), help="Test a guest power command")
     p.add_argument("--url",help="Verify a second HTTPS site using the address bar")
     p.add_argument("--tls-reject",action="store_true")
     p.add_argument("--measure-idle",action="store_true",help="Measure QEMU host CPU time for 10 seconds")
@@ -242,7 +248,7 @@ def main():
                         return
                     time.sleep(.5)
                 screen(name)
-                raise RuntimeError(f"Did not find {text!r} at ({x}, {y})")
+                raise RuntimeError(f"Did not find {text!r} at ({x}, {y}); saw {read_text(shot, x, y, min(42, (640-x)//8))!r}; browser address {read_text(shot, 180, 145, 42)!r}")
             if args.quick_shell:
                 qmp.key("f7")
                 expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
@@ -256,6 +262,31 @@ def main():
                 expect_text(204, 239, "one", "shell-pipe.ppm")
                 print("Shell commands, output redirection and pipes passed")
                 return
+            if args.quick_reject:
+                port = untrusted_server(temp)
+                qmp.key("f6")
+                qmp.key("ctrl", "l")
+                qmp.type_text(f"https://10.0.2.2:{port}/")
+                qmp.key("ret")
+                expect_text(176, 172, "Unknown certificate issuer", "tls-rejected.ppm", 45)
+                print("Untrusted TLS certificate rejected")
+                return
+            if args.quick_power:
+                qmp.key("f7")
+                expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
+                qmp.type_text(f"{args.quick_power} confirm")
+                qmp.key("ret")
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
+                    log = serial.read_text(errors="replace")
+                    if args.quick_power == "reboot" and log.count("ZIYOU: DESKTOP_READY") >= 2:
+                        print("Guest reboot passed")
+                        return
+                    if args.quick_power == "shutdown" and qmp.call("query-status")["status"] == "shutdown":
+                        print("Guest shutdown passed")
+                        return
+                    time.sleep(.3)
+                raise RuntimeError(f"Guest power command failed. Serial: {log}")
             if args.quick_https:
                 qmp.key("f6")
                 qmp.key("ctrl", "l")
@@ -268,6 +299,7 @@ def main():
                           "Certificate name mismatch", "TLS signature verification failed",
                           "Unsupported TLS signature", "TLS handshake failed", "DNS timed out",
                           "Server returned an HTTP error", "Page exceeds 128 KiB",
+                          "Invalid port", "Invalid address", "Invalid host name",
                           "TLS response interrupted", "Only HTML and plain text are displayed")
                 while time.monotonic() < deadline:
                     shot = qmp.screen(temp/"screen.ppm")
@@ -276,16 +308,16 @@ def main():
                         return
                     for error in errors:
                         if has_text(shot, 176, 172, error):
-                            raise RuntimeError(f"{args.quick_https}: {error}")
+                            raise RuntimeError(f"{args.quick_https}: {error}; address {read_text(shot, 180, 145, 42)!r}")
                     time.sleep(.5)
                 raise RuntimeError(f"HTTPS test timed out: {read_text(shot, 176, 172, 40)!r}")
             screen("desktop.ppm")
             qmp.move(-280, 225)
             qmp.click()
-            qmp.move(0, -120)
+            qmp.move(0, -150)
             qmp.click()
             expect_text(138,69,"Clock","mouse-clock.ppm")
-            qmp.move(180,-270)
+            qmp.move(180,-240)
             qmp.button(True)
             qmp.move(30,25)
             qmp.button(False)

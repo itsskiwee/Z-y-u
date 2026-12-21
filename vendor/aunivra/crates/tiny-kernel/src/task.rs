@@ -454,6 +454,26 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
     }
 }
 
+// QEMU's PC ACPI power button is available through its firmware interface.
+// Refuse the shutdown port on other machines until an ACPI driver is present.
+fn power(reboot: u32) -> Result<usize> {
+    match reboot {
+        1 => {
+            if !crate::controller_write(0x64, 0xfe) { return Err(IO); }
+            crate::halt_forever()
+        }
+        0 => {
+            unsafe { crate::outw(0x510, 0); }
+            for expected in b"QEMU" {
+                if unsafe { crate::inb(0x511) } != *expected { return Err(NO_DEVICE); }
+            }
+            unsafe { crate::outw(0x604, 0x2000); }
+            Err(IO)
+        }
+        _ => Err(INVALID),
+    }
+}
+
 fn replacement(f: &Frame, space: &Space, fs: &mut Storage, command: &mut [u8]) -> Result<usize> {
     let n = f.edx as usize;
     if n > command.len() {
@@ -727,6 +747,8 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
                         Ok(0)
                     }
                 }
+                call::POWER if task.name.starts_with(b"shell") => power(f.ecx),
+                call::POWER => Err(INVALID),
                 call::KEY => {
                     let key = if i == 0 {
                         if c.key_count == 0 && c.interrupted() {

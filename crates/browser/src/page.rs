@@ -22,6 +22,7 @@ impl Line {
 }
 pub struct Page {
     pub lines: Vec<Line>,
+    pub truncated: bool,
 }
 impl Page {
     /// Select the next or previous link, treating wrapped lines as one link.
@@ -55,7 +56,7 @@ impl Page {
     }
 
     pub fn plain(bytes: &[u8], html: bool) -> Self {
-        let mut page = Self { lines: Vec::new() };
+        let mut page = Self { lines: Vec::new(), truncated: false };
         page.lines.push(Line::new());
         let mut i = 0;
         let mut hidden: Option<&[u8]> = None;
@@ -191,6 +192,7 @@ impl Page {
             }
             if page.lines.last().unwrap().len == COLS {
                 if page.lines.len() == MAX_LINES {
+                    page.truncated = true;
                     break;
                 }
                 if b == b' ' {
@@ -206,11 +208,16 @@ impl Page {
             line.text[line.len] = b;
             line.len += 1;
         }
+        page.truncated |= i < bytes.len();
         page
     }
     fn newline(&mut self) {
-        if self.lines.last().is_some_and(|l| l.len != 0) && self.lines.len() < MAX_LINES {
-            self.lines.push(Line::new());
+        if self.lines.last().is_some_and(|l| l.len != 0) {
+            if self.lines.len() < MAX_LINES {
+                self.lines.push(Line::new());
+            } else {
+                self.truncated = true;
+            }
         }
     }
     fn wrap(&mut self) {

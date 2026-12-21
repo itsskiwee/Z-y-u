@@ -103,7 +103,14 @@ impl Shell {
         let result = (|| -> Result<(), &'static [u8]> {
             match cmd {
                 b"help" => {
-                    let _ = out.add(b"help clear pwd cd ls cat echo cp mv rm\ngrep find ps top free df mount history\nsource FILE, pipes |, output > FILE\nUp/down recall. Left/right edit.\n");
+                    let _ = out.add(b"help clear pwd cd ls cat echo cp mv rm\ngrep find ps top free df mount history\nsource FILE, pipes |, output > FILE\nshutdown confirm, reboot confirm\nUp/down recall. Left/right edit.\n");
+                }
+                b"shutdown" | b"reboot" => {
+                    if arg != b"confirm" {
+                        return Err(b"Type shutdown confirm or reboot confirm");
+                    }
+                    let _ = user::power(cmd == b"reboot");
+                    return Err(b"Power request failed or is unsupported");
                 }
                 b"clear" => self.count = 0,
                 b"pwd" => { let _ = out.add(if self.data { b"/data\n" } else { b"/\n" }); }

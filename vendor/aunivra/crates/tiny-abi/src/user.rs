@@ -205,3 +205,8 @@ pub fn epoch() -> u32 { invoke(call::EPOCH, 0, 0, 0, 0) as u32 }
 
 /// Number of currently unallocated physical pages in the application pool.
 pub fn free_pages() -> u32 { invoke(call::FREE_PAGES, 0, 0, 0, 0) as u32 }
+
+/// Request a guest shutdown or reboot. A successful request does not return.
+pub fn power(reboot: bool) -> Result<usize> {
+    count(invoke(call::POWER, reboot as usize, 0, 0, 0))
+}

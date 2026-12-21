@@ -34,6 +34,7 @@ mod tests {
     fn bounds_long_words_and_documents() {
         let page = Page::plain(&[b'x'; 30000], false);
         assert_eq!(page.lines.len(), 512);
+        assert!(page.truncated);
         assert!(page.lines.iter().all(|line| line.len <= super::page::COLS));
     }
 

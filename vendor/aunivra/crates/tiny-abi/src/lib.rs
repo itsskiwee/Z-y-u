@@ -28,6 +28,22 @@ pub mod call {
     pub const RANDOM: u32 = 23;
     pub const EPOCH: u32 = 24;
     pub const FREE_PAGES: u32 = 25;
+    pub const POWER: u32 = 26;
+}
+
+/// Desktop key events, separate from ASCII and the application function keys.
+pub mod key {
+    pub const FILES: u8 = 0xa0;
+    pub const TERMINAL: u8 = 0xa1;
+    pub const DESKTOP: u8 = 0xa3;
+    pub const SEARCH: u8 = 0xa4;
+    pub const SETTINGS: u8 = 0xa5;
+    pub const SNAP_UP: u8 = 0xa6;
+    pub const SNAP_DOWN: u8 = 0xa7;
+    pub const SNAP_LEFT: u8 = 0xa8;
+    pub const SNAP_RIGHT: u8 = 0xa9;
+    pub const SWITCH: u8 = 0xaa;
+    pub const TASKS: u8 = 0xab;
 }
 
 /// VGA drawing primitives. A mask contains sixteen 8-pixel rows.
