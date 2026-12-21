@@ -639,6 +639,7 @@ impl Tasks {
 
 fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> {
     let mut sampled = timer::ticks();
+    let mut idle_ticks = 0u32;
     let mut next = 0;
     let mut span = 1;
     loop {
@@ -785,6 +786,7 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
                         Ok(0)
                     }
                 }
+                call::IDLE_TICKS => Ok(idle_ticks as usize),
                 call::POWER if task.name.starts_with(b"shell") => power(f.ecx),
                 call::POWER => Err(INVALID),
                 call::KEY => {
@@ -835,7 +837,9 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
             break;
         }
         if !ran {
+            let before = timer::ticks();
             c.idle();
+            idle_ticks = idle_ticks.wrapping_add(timer::ticks().wrapping_sub(before));
         }
     }
     Ok(())

@@ -122,7 +122,7 @@ This checklist records the requested features for the current build. **Implement
 | Text editor | P1 | Partial | Files edits 4 KiB documents with draft recovery. |
 | Package manager | P1 | Missing |  |
 | Process manager | P1 | Partial | Tasks can request application window closure. |
-| System resource monitor | P1 | Partial | Tasks reports pages and free memory. |
+| System resource monitor | P1 | Partial | Tasks reports pages and free memory. The taskbar can show estimated CPU and RAM usage. |
 | System configuration utilities | P1 | Partial | Settings controls desktop preferences. |
 | Service manager | P1 | Missing |  |
 | POSIX compatibility layer | P1 | Missing |  |
@@ -135,7 +135,7 @@ This checklist records the requested features for the current build. **Implement
 | Window manager | P1 | Implemented | Move, resize, tile and switch workspaces. |
 | Desktop environment | P1 | Implemented | Userspace desktop and taskbar. |
 | Application launcher | P1 | Implemented | Start menu and keyboard search. |
-| File manager | P1 | Partial | Tabs, folders, Trash, undo, drafts and bounded ZIPs. |
+| File manager | P1 | Partial | Tabs, folders, copy and move, Trash, undo, drafts and bounded ZIPs. |
 | Graphical terminal | P1 | Partial | Shell runs in a desktop window. |
 | System settings | P1 | Partial | Desktop and accessibility preferences. |
 | Font rendering | P1 | Partial | Bitmap font. |

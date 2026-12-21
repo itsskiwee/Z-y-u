@@ -32,6 +32,7 @@ pub mod call {
     pub const PCI_INFO: u32 = 27;
     pub const MKDIR: u32 = 28;
     pub const READ_SECTOR: u32 = 29;
+    pub const IDLE_TICKS: u32 = 30;
 }
 
 /// Desktop key events, separate from ASCII and the application function keys.

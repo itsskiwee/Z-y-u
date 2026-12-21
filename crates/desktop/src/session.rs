@@ -70,6 +70,19 @@ impl SessionLock {
 
 // Desktop interaction. All window placement is owned by the workspace layout.
 impl Desktop {
+    fn choose_clip(&mut self) {
+        if self.clip_selected < self.clip_history.count {
+            let n = self.clip_history.lengths[self.clip_selected];
+            self.clipboard.fill(0);
+            self.clipboard[..n].copy_from_slice(&self.clip_history.entries[self.clip_selected][..n]);
+            self.clip_len = n; self.paste = None;
+        }
+        self.clipboard_panel = false;
+    }
+    fn clear_clipboard(&mut self) {
+        self.clipboard.fill(0); self.clip_len = 0; self.paste = None;
+        self.clip_history.clear(); self.clip_selected = 0;
+    }
     fn load_layout(&mut self) {
         let mut bytes = [0; LAYOUT_BYTES];
         if let Ok(n) = user::read(b"data/zi-layout", &mut bytes) {
@@ -325,7 +338,7 @@ impl Desktop {
             Action::NextDesktop => self.switch_desktop(true),
             Action::Settings => self.open(3),
             Action::Lock => self.start_lock(),
-            Action::Clipboard => self.clipboard_panel = true,
+            Action::Clipboard => { self.clip_selected = 0; self.clipboard_panel = true; }
             Action::Screenshot(region) => self.start_capture(region),
         }
     }
@@ -381,7 +394,7 @@ impl Desktop {
         self.windows[i].id != 0 || self.layout.pinned & (1 << i) != 0
     }
     fn task_rect(&self, i: usize) -> Rect {
-        let step = if self.prefs[RESOURCE] != 0 { 54 } else { 65 };
+        let step = if self.prefs[RESOURCE] != 0 { 49 } else { 65 };
         Rect::new(88 + i as u16 * step, 453, step - 3, 24)
     }
     fn bar_visible(&self) -> bool {
@@ -419,7 +432,17 @@ impl Desktop {
             }
             return;
         }
-        if self.context.is_some() || self.quick || self.clipboard_panel {
+        if self.clipboard_panel {
+            match key {
+                27 => self.clipboard_panel = false,
+                0x80 => self.clip_selected = self.clip_selected.saturating_sub(1),
+                0x81 => self.clip_selected = (self.clip_selected + 1).min(self.clip_history.count.saturating_sub(1)),
+                b'\n' => self.choose_clip(),
+                _ => {}
+            }
+            return;
+        }
+        if self.context.is_some() || self.quick {
             if key == 27 { self.clear_panels(); }
             return;
         }
@@ -452,6 +475,7 @@ impl Desktop {
             }
             shortcut::PASTE_PLAIN | shortcut::PASTE => {
                 if let Some(i) = self.active() {
+                    if i == 0 && key == shortcut::PASTE { self.windows[i].enqueue(&[key]); }
                     if self.clip_len != 0 { self.paste = Some((i, 0)); }
                 }
             }
@@ -521,10 +545,13 @@ impl Desktop {
             return true;
         }
         if self.clipboard_panel {
-            if (180..460).contains(&x) && (280..310).contains(&y) {
-                self.clipboard.fill(0); self.clip_len = 0; self.paste = None;
-            }
-            self.clipboard_panel = false;
+            if (170..470).contains(&x) && (135..265).contains(&y) {
+                let i = usize::from((y - 135) / 25);
+                if i < self.clip_history.count { self.clip_selected = i; }
+            } else if (280..310).contains(&y) {
+                match x { 175..=263 => self.choose_clip(), 270..=357 => self.clear_clipboard(),
+                    _ => self.clipboard_panel = false }
+            } else { self.clipboard_panel = false; }
             return true;
         }
         if self.quick {
@@ -532,7 +559,7 @@ impl Desktop {
                 match (y - 266) / 25 {
                     0 => self.toggle_pref(DARK), 1 => self.toggle_pref(AUTO_HIDE),
                     2 => self.toggle_pref(RESOURCE), 3 => self.toggle_pref(MINIMAL),
-                    4 => self.open(3), 5 => self.start_lock(), 6 => { self.clear_panels(); self.clipboard_panel = true; },
+                      4 => self.open(3), 5 => self.start_lock(), 6 => { self.clear_panels(); self.clip_selected = 0; self.clipboard_panel = true; },
                     _ => {}
                 }
             }
@@ -774,7 +801,7 @@ impl Desktop {
             r.bevel(b, false);
             for (i, (name, flag)) in [
                 (b"Dark mode" as &[u8], Some(DARK)), (b"Hide taskbar", Some(AUTO_HIDE)),
-                (b"Free RAM indicator", Some(RESOURCE)), (b"Minimal mode", Some(MINIMAL)),
+                  (b"CPU and RAM indicator", Some(RESOURCE)), (b"Minimal mode", Some(MINIMAL)),
                 (b"Settings", None), (b"Lock desktop", None), (b"Clipboard", None),
             ].into_iter().enumerate() {
                 let y = 266 + i as u16 * 25;
@@ -787,18 +814,22 @@ impl Desktop {
         }
         if self.clipboard_panel {
             r.bevel(Rect::new(160, 100, 320, 220), false);
-            r.text(172, 108, BLACK, b"Clipboard");
+            r.text(172, 108, BLACK, b"Clipboard history");
             r.bevel(Rect::new(170, 133, 300, 139), true);
-            if self.clip_len == 0 { r.text(178, 143, MUTED, b"Empty"); }
+            if self.clip_history.count == 0 { r.text(178, 143, MUTED, b"Empty"); }
             else {
-                for (row, line) in self.clipboard[..self.clip_len].chunks(35).take(7).enumerate() {
-                    r.text(178, 139 + row as u16 * 18, BLACK, line);
+                for row in 0..self.clip_history.count {
+                    let y = 136 + row as u16 * 26;
+                    if row == self.clip_selected { r.fill(Rect::new(173, y, 294, 25), SELECT); }
+                    let line = &self.clip_history.entries[row][..self.clip_history.lengths[row].min(35)];
+                    let end = line.iter().position(|&b| b == b'\n').unwrap_or(line.len());
+                    r.text(178, y + 3, if row == self.clip_selected { WHITE } else { BLACK }, &line[..end]);
                 }
             }
-            r.bevel(Rect::new(180, 280, 96, 28), false);
-            r.text(192, 285, BLACK, b"Clear");
-            r.bevel(Rect::new(350, 280, 96, 28), false);
-            r.text(360, 285, BLACK, b"Close");
+            for (x, text) in [(175, b"Use" as &[u8]), (270, b"Clear"), (365, b"Close")] {
+                r.bevel(Rect::new(x, 280, 88, 28), false);
+                r.text(x + 12, 285, BLACK, text);
+            }
         }
         if let Some(image) = self.image.as_ref() {
             r.bevel(Rect::new(4, 3, 632, 443), false);
@@ -846,11 +877,16 @@ impl Desktop {
             r.text(b.x + 4, b.y + 3, BLACK, &name[..name.len().min(max)]);
         }
         if self.prefs[RESOURCE] != 0 {
-            let b = Rect::new(470, 453, 84, 24);
+            let b = Rect::new(435, 453, 119, 24);
             r.bevel(b, true);
-            let mut digits = [0; 10];
-            r.text(475, 456, BLACK, decimal(user::free_pages() / 256, &mut digits));
-            r.text(475 + decimal(user::free_pages() / 256, &mut digits).len() as u16 * 8, 456, BLACK, b" MiB");
+            let mut label = [0; 16]; let mut n = 0;
+            label[n] = b'C'; n += 1;
+            let mut digits = [0; 10]; let cpu = decimal(u32::from(self.cpu_percent), &mut digits);
+            label[n..n+cpu.len()].copy_from_slice(cpu); n += cpu.len();
+            label[n..n+3].copy_from_slice(b"% R"); n += 3;
+            let ram = decimal(u32::from(self.ram_percent), &mut digits);
+            label[n..n+ram.len()].copy_from_slice(ram); n += ram.len(); label[n] = b'%'; n += 1;
+            r.text(440, 456, BLACK, &label[..n]);
         }
         r.bevel(Rect::new(559, 453, 78, 24), true);
         let n = if self.prefs[SECONDS] != 0 { 8 } else { 5 };

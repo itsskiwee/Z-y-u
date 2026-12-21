@@ -9,6 +9,7 @@ fn main(_: Args) -> u8 {
     d.paint(SCREEN);
     let _ = user::write(b"ZIYOU: DESKTOP_READY\n");
     let mut sampled = user::ticks();
+    let mut usage_sample: Option<(u32, u32)> = None;
     loop {
         let mut pending = None;
         let mut active = false;
@@ -16,7 +17,7 @@ fn main(_: Args) -> u8 {
         for i in 0..APP_COUNT {
             if d.windows[i].id == 0 { continue; }
             let first_frame = d.windows[i].frame_len == 0;
-            if d.windows[i].poll(&mut d.clipboard, &mut d.clip_len, &mut d.image_request, &mut d.close_request) {
+            if d.windows[i].poll(&mut d.clipboard, &mut d.clip_len, &mut d.image_request, &mut d.close_request, &mut d.clip_history) {
                 active = true;
                 if i == 4 && first_frame {
                     let _ = user::write(b"ZIYOU: FREE_KIB ");
@@ -92,6 +93,26 @@ fn main(_: Args) -> u8 {
         }
         if now.wrapping_sub(sampled) >= TICKS_PER_SECOND {
             sampled = now;
+            if d.prefs[RESOURCE] != 0 {
+                let idle = user::idle_ticks();
+                if let Some((then, previous_idle)) = usage_sample {
+                    let elapsed = now.wrapping_sub(then).max(1);
+                    let idle = idle.wrapping_sub(previous_idle).min(elapsed);
+                    d.cpu_percent = ((elapsed - idle) * 100 / elapsed) as u8;
+                }
+                usage_sample = Some((now, idle));
+                let free = user::free_pages();
+                let mut used = 0u32;
+                for i in 0..64 {
+                    let mut task = aunivra_tiny_abi::TaskInfo::default();
+                    match user::task(i, &mut task) {
+                        Ok(true) => used = used.saturating_add(task.pages),
+                        Ok(false) => {}
+                        Err(_) => break,
+                    }
+                }
+                d.ram_percent = (u64::from(used) * 100 / u64::from(used.saturating_add(free).max(1))) as u8;
+            } else { usage_sample = None; }
             let time = clock_bytes(user::time(), d.prefs[SECONDS] != 0);
             if time != d.time || d.prefs[RESOURCE] != 0 {
                 d.time = time; damage(&mut pending, BAR);

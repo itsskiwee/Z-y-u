@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import ssl
@@ -199,6 +200,7 @@ def main():
     p.add_argument("--quick-fat",action="store_true",help="Read the FAT32 EFI partition on the hybrid image")
     p.add_argument("--quick-pci",action="store_true",help="Test PCI enumeration in the shell")
     p.add_argument("--quick-tasks",action="store_true",help="Test closing and reopening an application")
+    p.add_argument("--quick-resource",action="store_true",help="Test the taskbar resource indicator")
     p.add_argument("--quick-desktop",action="store_true",help="Test desktop keyboard controls and locking")
     p.add_argument("--quick-clipboard",action="store_true",help="Test text clipboard across applications")
     p.add_argument("--quick-address",action="store_true",help="Test browser address editing")
@@ -363,6 +365,22 @@ def main():
                 expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell-reopened.ppm")
                 print("Task force close and application reopen passed")
                 return
+            if args.quick_resource:
+                qmp.key("f4")
+                expect_text(157, 84, "Settings", "settings-ready.ppm")
+                qmp.key("4")
+                qmp.key("3")
+                deadline = time.monotonic() + 12
+                while time.monotonic() < deadline:
+                    shot = qmp.screen(temp / "screen.ppm")
+                    label = read_text(shot, 440, 456, 13)
+                    if re.fullmatch(r"C\d{1,3}% R\d{1,3}%", label):
+                        screen("resource-indicator.ppm")
+                        print(f"Resource indicator passed: {label}")
+                        return
+                    time.sleep(.5)
+                screen("resource-indicator.ppm")
+                raise RuntimeError(f"Resource indicator unreadable: {label!r}")
             if args.quick_shell:
                 qmp.key("f7")
                 expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")

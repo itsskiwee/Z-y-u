@@ -6,9 +6,14 @@ use zi_ui::*;
 #[derive(Clone, Copy, PartialEq)]
 enum Location { Root, Data, Trash }
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { List, New, NewDir, Rename, Bulk, ZipName, Archive, Edit, View, Menu, Delete, Recover }
+enum Mode { List, New, NewDir, Rename, Bulk, ZipName, Archive, Transfer, Edit, View, Menu, Delete, Recover }
 #[derive(Clone, Copy)]
-enum Undo { None, Rename(Name, Name), RenameDir(Name, Name), Restore(usize), Trash(Name) }
+enum Undo { None, Rename(Name, Name), RenameDir(Name, Name), Restore(usize), Trash(Name), Created(Name) }
+
+#[derive(Clone, Copy)]
+struct Transfer {
+    source: [Name; 12], destination: [Name; 12], total: usize, done: usize, cut: bool, paused: bool,
+}
 
 struct Files {
     tabs: [Location; 4], dirs: [Name; 4], tab: usize, tab_count: usize,
@@ -18,6 +23,7 @@ struct Files {
     menu_y: u16, last_click: Option<(usize, u32)>, is_dir: bool,
     undo: [Undo; 12], undo_len: usize, status: &'static [u8],
     archive_count: usize, archive_selected: usize, archive_first: usize,
+    copied: [Name; 12], copied_len: usize, cut: bool, transfer: Option<Transfer>,
 }
 
 impl Files {
@@ -27,7 +33,8 @@ impl Files {
             current: Name::EMPTY, field: [0; 32], field_len: 0, body: [0; 4096], body_len: 0,
             cursor: 0, all: false, dirty: false, menu_y: 0, last_click: None, is_dir: false,
             undo: [Undo::None; 12], undo_len: 0, status: b"",
-            archive_count: 0, archive_selected: 0, archive_first: 0 }
+            archive_count: 0, archive_selected: 0, archive_first: 0,
+            copied: [Name::EMPTY; 12], copied_len: 0, cut: false, transfer: None }
     }
     fn location(&self) -> Location { self.tabs[self.tab] }
     fn label(loc: Location) -> &'static [u8] {
@@ -107,6 +114,7 @@ impl Files {
             Undo::RenameDir(old, new) => disk::move_directory(new, old),
             Undo::Restore(i) => disk::restore(i),
             Undo::Trash(name) => disk::trash(name).map(|_| ()),
+            Undo::Created(name) => disk::trash(name).map(|_| ()),
             Undo::None => Ok(()),
         };
         match result {
@@ -274,6 +282,63 @@ impl Files {
             Err(e) => self.status = e,
         }
     }
+    fn copy_selection(&mut self, cut: bool) {
+        if self.location() != Location::Data { return; }
+        self.copied_len = 0;
+        let names = self.names; let mut copied = [Name::EMPTY; 12]; let mut count = 0;
+        for (i, raw) in names[..self.len].split(|&b| b == b'\n').filter(|n| !n.is_empty()).enumerate() {
+            if (self.marked == 0 && i == self.selected) || (i < 16 && self.marked & (1 << i) != 0) {
+                let Some(name) = self.dirs[self.tab].join(raw).filter(|n| !n.reserved()) else {
+                    self.status = b"Select files only"; return;
+                };
+                if count == copied.len() { self.status = b"Too many selected files"; return; }
+                copied[count] = name; count += 1;
+            }
+        }
+        if count == 0 { self.status = b"Select files first"; return; }
+        self.copied = copied; self.copied_len = count; self.cut = cut;
+        self.status = if cut { b"Files ready to move" } else { b"Files copied. Open a folder and paste." };
+    }
+    fn start_transfer(&mut self, dir: Name) {
+        if self.copied_len == 0 { self.status = b"No files to paste"; return; }
+        let mut destination = [Name::EMPTY; 12];
+        for i in 0..self.copied_len {
+            let source = self.copied[i]; let leaf = source.bytes().rsplit(|&b| b == b'/').next().unwrap();
+            let Some(mut name) = dir.join(leaf) else { self.status = b"Destination name is too long"; return; };
+            if name.bytes().eq_ignore_ascii_case(source.bytes()) {
+                if self.cut { self.status = b"Choose another folder"; return; }
+                let Some(copy) = source.prefixed(b"copy-") else { self.status = b"Copy name is too long"; return; };
+                name = copy;
+            }
+            if !matches!(disk::exists(name), Ok(false)) || destination[..i].iter().any(|n| n.bytes().eq_ignore_ascii_case(name.bytes())) {
+                self.status = b"A destination already exists"; return;
+            }
+            destination[i] = name;
+        }
+        self.transfer = Some(Transfer { source: self.copied, destination, total: self.copied_len, done: 0, cut: self.cut, paused: false });
+        self.mode = Mode::Transfer; self.status = b"";
+    }
+    fn transfer_step(&mut self) {
+        let Some(mut transfer) = self.transfer.take() else { self.mode = Mode::List; return; };
+        if transfer.paused { self.transfer = Some(transfer); return; }
+        let i = transfer.done; let src = transfer.source[i]; let dst = transfer.destination[i];
+        let result = if transfer.cut { disk::move_file(src, dst) } else { disk::copy_file(src, dst) };
+        match result {
+            Ok(()) => {
+                self.add_undo(if transfer.cut { Undo::Rename(src, dst) } else { Undo::Created(dst) });
+                transfer.done += 1;
+                if transfer.done < transfer.total { self.transfer = Some(transfer); return; }
+                self.status = if transfer.cut { b"Files moved" } else { b"Files copied" };
+            }
+            Err(e) => self.status = e,
+        }
+        if transfer.cut { self.copied_len = 0; }
+        self.mode = Mode::List; self.refresh();
+    }
+    fn cancel_transfer(&mut self) {
+        if self.transfer.take().is_some_and(|t| t.cut && t.done != 0) { self.copied_len = 0; }
+        self.mode = Mode::List; self.status = b"Transfer cancelled. Completed files were kept."; self.refresh();
+    }
     fn zip_name(&mut self) {
         self.field.fill(0); self.field_len = 0;
         if self.marked == 0 {
@@ -343,12 +408,16 @@ impl Files {
             (Location::Data, 3) | (Location::Trash, 2) => self.delete(),
             (Location::Trash, 1) => self.restore(),
             (Location::Data, 4) => self.zip_name(),
+            (Location::Data, 5) => self.copy_selection(false),
+            (Location::Data, 6) => self.copy_selection(true),
+            (Location::Data, 7) => self.start_transfer(self.dirs[self.tab]),
             _ => {}
         }
     }
     fn menu_labels(&self) -> &'static [&'static [u8]] {
         match self.location() {
-            Location::Data => &[b"Open", b"Rename", b"Copy path", b"Move to Trash", b"Compress to ZIP"],
+            Location::Data => &[b"Open", b"Rename", b"Copy path", b"Move to Trash", b"Compress to ZIP",
+                b"Copy files", b"Cut files", b"Paste files"],
             Location::Root => &[b"Open", b"Copy path"],
             Location::Trash => &[b"View", b"Restore", b"Delete permanently"],
         }
@@ -370,7 +439,9 @@ impl Files {
                 b't' | b'T' => self.go(Location::Trash),
                 b' ' if self.location() == Location::Data && self.selected < 16 => self.marked ^= 1 << self.selected,
                 shortcut::SELECT_ALL if self.location() == Location::Data => self.marked = (1u16 << self.names().count().min(12)) - 1,
-                shortcut::COPY => self.copy_path(),
+                shortcut::COPY => self.copy_selection(false),
+                shortcut::CUT => self.copy_selection(true),
+                shortcut::PASTE if self.location() == Location::Data => self.start_transfer(self.dirs[self.tab]),
                 0x84 if self.location() != Location::Root => self.delete(),
                 b'+' if self.tab_count < 4 => {
                     self.tabs[self.tab_count] = self.location(); self.dirs[self.tab_count] = self.dirs[self.tab];
@@ -413,7 +484,7 @@ impl Files {
             },
             Mode::Menu => match key {
                 27 => self.mode = Mode::List,
-                b'1'..=b'5' => self.menu_action((key - b'1') as usize),
+                b'1'..=b'8' => self.menu_action((key - b'1') as usize),
                 _ => {}
             },
             Mode::Archive => match key {
@@ -427,6 +498,11 @@ impl Files {
                 }
                 b'\n' => self.extract_archive(false),
                 b'a' | b'A' => self.extract_archive(true),
+                _ => {}
+            },
+            Mode::Transfer => match key {
+                27 => self.cancel_transfer(),
+                b' ' => if let Some(t) = &mut self.transfer { t.paused = !t.paused; },
                 _ => {}
             },
             Mode::Delete => match key { b'\n' => self.confirm_delete(), 27 => self.mode = Mode::List, _ => {} },
@@ -528,6 +604,18 @@ impl Files {
                 c.button(8, 212, 110, b"Extract here"); c.button(124, 212, 100, b"Extract all");
                 c.button(230, 212, 96, b"Back");
             }
+            Mode::Transfer => if let Some(t) = self.transfer {
+                c.text(12, 12, BLACK, if t.cut { b"Moving files" } else { b"Copying files" });
+                c.bevel(12, 42, 310, 24, true);
+                let progress = (304 * t.done / t.total.max(1)) as u16;
+                if progress != 0 { c.fill(15, 45, progress, 18, SELECT); }
+                let mut a = [0; 10]; let mut b = [0; 10];
+                let done = decimal(t.done as u32, &mut a); let total = decimal(t.total as u32, &mut b);
+                c.text(12, 75, BLACK, done); c.text(12 + done.len() as u16 * 8, 75, BLACK, b" of");
+                c.text(44 + done.len() as u16 * 8, 75, BLACK, total);
+                c.button(12, 108, 88, if t.paused { b"Resume" } else { b"Pause" });
+                c.button(108, 108, 88, b"Cancel");
+            },
             Mode::Edit | Mode::View => {
                 c.text(10, 4, BLACK, self.current.bytes());
                 c.bevel(8, 25, 326, 166, true);
@@ -582,6 +670,19 @@ impl Files {
         let data = (89..165).contains(&x) && (245..270).contains(&y);
         if trash && self.location() == Location::Data { self.delete(); }
         else if data && self.location() == Location::Trash { self.restore(); }
+        else if self.location() == Location::Data {
+            let target = if (5..30).contains(&y) {
+                let tab = usize::from(x.saturating_sub(8) / 66);
+                if tab < self.tab_count && self.tabs[tab] == Location::Data { Some(self.dirs[tab]) } else { None }
+            } else if (39..199).contains(&y) {
+                let i = self.first + usize::from((y - 39) / 20);
+                self.names().nth(i).and_then(|n| n.strip_suffix(b"/")).and_then(|n| self.dirs[self.tab].join(n))
+            } else { None };
+            if let Some(dir) = target {
+                self.copy_selection(true);
+                if self.copied_len != 0 { self.start_transfer(dir); }
+            }
+        }
     }
     fn click(&mut self, x: u16, y: u16) {
         match self.mode {
@@ -636,6 +737,9 @@ impl Files {
                 else if x < 226 { self.extract_archive(true); }
                 else { self.key(27); }
             }
+            Mode::Transfer if (108..133).contains(&y) => {
+                if x < 104 { self.key(b' '); } else { self.cancel_transfer(); }
+            }
             Mode::Edit | Mode::View if (201..226).contains(&y) => {
                 if self.mode == Mode::Edit && x < 100 { self.save(); } else { self.key(27); }
             }
@@ -653,7 +757,10 @@ fn main(_: Args) -> u8 {
     if user::read(b"data/zi-recovery", &mut recovery).is_ok() { files.mode = Mode::Recover; }
     loop {
         files.draw();
-        match event() {
+        let transferring = files.mode == Mode::Transfer;
+        let input = if transferring { try_event() } else { event() };
+        if transferring && input.is_none() { files.transfer_step(); }
+        match input {
             Some(Event::Key(k)) => files.key(k),
             Some(Event::Click(x, y)) => files.click(x, y),
             Some(Event::RightClick(x, y)) => files.right_click(x, y),
@@ -661,5 +768,6 @@ fn main(_: Args) -> u8 {
             Some(Event::Paste(b)) if files.mode == Mode::Edit => files.insert(b),
             _ => {}
         }
+        if transferring { let _ = user::sleep(aunivra_tiny_abi::TICKS_PER_SECOND / 5); }
     }
 }

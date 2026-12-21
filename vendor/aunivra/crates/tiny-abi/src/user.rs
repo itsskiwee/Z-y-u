@@ -216,6 +216,9 @@ pub fn epoch() -> u32 { invoke(call::EPOCH, 0, 0, 0, 0) as u32 }
 /// Number of currently unallocated physical pages in the application pool.
 pub fn free_pages() -> u32 { invoke(call::FREE_PAGES, 0, 0, 0, 0) as u32 }
 
+/// Timer ticks spent idle by the scheduler since this session began.
+pub fn idle_ticks() -> u32 { invoke(call::IDLE_TICKS, 0, 0, 0, 0) as u32 }
+
 /// Read PCI identification, class and header words for a bus/device/function.
 pub fn pci_info(bdf: u16, words: &mut [u32; 3]) -> Result<bool> {
     count(invoke(call::PCI_INFO, bdf as usize, words.as_mut_ptr() as usize, 0, 0))

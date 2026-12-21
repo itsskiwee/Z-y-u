@@ -2,6 +2,7 @@
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -87,6 +88,13 @@ def main():
             q.key("a")
             wait_for(lambda: data(b"work/notes.txt") == b"hellohellohello", "ZIP extraction")
             q.key("esc")
+            q.key("ctrl", "c")
+            q.key("ctrl", "v")
+            wait_for(lambda: data(b"work/copy-notes.txt") is not None or
+                     data(b"work/copy-notes.txt.zip") is not None, "file copy")
+            copied = b"work/copy-notes.txt" if data(b"work/copy-notes.txt") is not None else b"work/copy-notes.txt.zip"
+            q.key("u")
+            wait_for(lambda: data(copied) is None, "undo file copy")
             q.key("f7")
             wait_for(lambda: screen_text(204, 159, "Ziyou shell. Type help for commands."), "Shell")
             q.type_text("ec")
@@ -101,7 +109,43 @@ def main():
             q.key("ctrl", "k")
             q.type_text("echo")
             q.key("ret")
-            print("Folders, ZIP compression and extraction, Trash and terminal tabs passed")
+            q.key("ctrl", "a")
+            q.type_text("first")
+            q.key("ctrl", "a")
+            q.key("ctrl", "c")
+            q.type_text("second")
+            q.key("ctrl", "a")
+            q.key("ctrl", "c")
+            q.key("meta_l", "s")
+            q.type_text("clipboard")
+            q.key("ret")
+            wait_for(lambda: screen_text(172, 108, "Clipboard history"), "clipboard history")
+            q.key("down")
+            q.key("ret")
+            q.type_text("echo ")
+            q.key("ctrl", "v")
+            q.type_text(" > clipnote")
+            q.key("ret")
+            wait_for(lambda: data(b"clipnote") == b"first\n", "clipboard history selection")
+            q.key("f3")
+            q.key("f5")
+            wait_for(lambda: screen_text(176, 99, "Tasks"), "Tasks")
+            for _ in range(3):
+                q.key("down")
+            q.key("ret")
+            wait_for(lambda: screen_text(184, 131, "Force close this task?"), "force-close confirmation")
+            q.key("ret")
+            time.sleep(1)
+            q.key("f3")
+            wait_for(lambda: (p / "serial.log").read_text(errors="replace").count("ZIYOU: OPEN Clock") == 2,
+                     "reopen closed Clock")
+            q.key("f4")
+            q.key("4")
+            q.key("3")
+            wait_for(lambda: (data(b"prefs") or b"\0" * 8)[5] == 1, "resource indicator setting")
+            wait_for(lambda: re.fullmatch(r"C\d{1,3}% R\d{1,3}%", read_text(q.screen(p / "screen.ppm"), 440, 456, 13)),
+                     "CPU and RAM indicator", 10)
+            print("Folders, ZIP, Trash, terminal tabs, task closing and resource settings passed")
         finally:
             proc.terminate()
             proc.wait(timeout=5)

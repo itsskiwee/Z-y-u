@@ -6,7 +6,8 @@ standard VGA, a PS/2 mouse and keyboard, IDE storage, and an NE2000 Ethernet
 adapter.
 
 See [Feature status](FEATURE_STATUS.md) for the requested roadmap and the
-current implementation limits.
+current implementation limits. The [desktop guide](docs/desktop-guide.md) lists
+shortcuts and file workflows.
 
 ## Run
 
@@ -71,7 +72,8 @@ recent operation. Delete prompts before moving a file to Trash. T opens Trash,
 where files can be restored or permanently deleted. Escape returns to the list.
 The editor stores a recovery draft while typing. Use Z to create a ZIP from
 selected files. Open a ZIP and press Enter to extract an entry or A to extract
-all entries into the current folder. Existing files are preserved. The data
+all entries into the current folder. Ctrl+C, Ctrl+X and Ctrl+V copy and move
+selected files between folders. Existing destinations are preserved. The data
 volume has 12 shared file and directory entries, with up to 4 KiB per file and
 a 32-byte path limit after `data/`. Folder renaming and deletion require an
 empty folder. Root shows the read-only boot volume.
@@ -81,6 +83,7 @@ with three decimal places. The clock reads the PC real-time clock. In Settings,
 1 toggles taskbar seconds, 2 changes the desktop color, and 3 toggles high
 contrast. Tasks lists process pages and free physical pages. Select an
 application and press Enter to request that its window close.
+The optional taskbar indicator estimates CPU activity and application RAM use.
 
 Shell supports help, clear, pwd, cd, ls, cat, echo, cp, mv, rm, grep, find,
 ps, top, free, df, mount, mkdir, rmdir, fsck, env, set, unset, lspci, and source.

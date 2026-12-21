@@ -99,16 +99,22 @@ pub mod disk {
         Ok(list[..n].split(|&b| b == b'\n').any(|s| s.strip_suffix(b"/").unwrap_or(s).eq_ignore_ascii_case(leaf)))
     }
 
-    /// Copy first and remove the source only after the destination is durable.
-    pub fn move_file(source: Name, destination: Name) -> Result<(), Failure> {
+    /// Copy a file without replacing an existing destination.
+    pub fn copy_file(source: Name, destination: Name) -> Result<(), Failure> {
         if source.empty() || destination.empty() || source.bytes().eq_ignore_ascii_case(destination.bytes()) {
-            return Err(b"Choose a different name");
+            return Err(b"Choose a different destination");
         }
         if exists(destination)? { return Err(b"Destination already exists"); }
         let (src, sn) = source.path(); let (dst, dn) = destination.path();
         let mut data = [0; 4096];
         let n = user::read(&src[..sn], &mut data).map_err(|_| b"Cannot read source" as Failure)?;
-        user::save(&dst[..dn], &data[..n]).map_err(|_| b"Cannot write destination. Check free slots." as Failure)?;
+        user::save(&dst[..dn], &data[..n]).map(|_| ()).map_err(|_| b"Cannot write destination. Check free slots." as Failure)
+    }
+
+    /// Copy first and remove the source only after the destination is durable.
+    pub fn move_file(source: Name, destination: Name) -> Result<(), Failure> {
+        copy_file(source, destination)?;
+        let (src, sn) = source.path(); let (dst, dn) = destination.path();
         if user::remove(&src[..sn]).is_err() {
             let _ = user::remove(&dst[..dn]);
             return Err(b"Cannot remove source; check both files");

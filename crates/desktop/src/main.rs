@@ -21,6 +21,22 @@ use zi_desktop::workspace::{DESKTOPS, HEIGHT, LAYOUT_BYTES, Layout, Tile, Viewpo
 use zi_ui::*;
 entry!(main);
 
+struct ClipboardHistory {
+    entries: [[u8; 1024]; 5],
+    lengths: [usize; 5],
+    count: usize,
+}
+impl ClipboardHistory {
+    const fn new() -> Self { Self { entries: [[0; 1024]; 5], lengths: [0; 5], count: 0 } }
+    fn remember(&mut self, text: &[u8]) {
+        if text.is_empty() || self.count != 0 && &self.entries[0][..self.lengths[0]] == text { return; }
+        self.entries.copy_within(0..4, 1); self.lengths.copy_within(0..4, 1);
+        self.entries[0].fill(0); self.entries[0][..text.len()].copy_from_slice(text);
+        self.lengths[0] = text.len(); self.count = (self.count + 1).min(5);
+    }
+    fn clear(&mut self) { *self = Self::new(); }
+}
+
 struct Window {
     id: usize,
     scroll_x: u16,
@@ -56,7 +72,7 @@ impl Window {
         }
     }
     fn poll(&mut self, clipboard: &mut [u8; 1024], clip_len: &mut usize, image: &mut Option<([u8; 37], usize)>,
-        close_request: &mut Option<(u32, [u8; 16])>) -> bool {
+        close_request: &mut Option<(u32, [u8; 16])>, history: &mut ClipboardHistory) -> bool {
         if self.key_len != 0 && user::send(self.id, self.keys[0]).is_ok() {
             self.keys.copy_within(1..self.key_len, 0);
             self.key_len -= 1;
@@ -92,6 +108,7 @@ impl Window {
                 }
                 if len >= 3 && self.incoming[2] == 0xfe {
                     let n = (len - 3).min(clipboard.len());
+                    history.remember(&self.incoming[3..3+n]);
                     clipboard.fill(0);
                     clipboard[..n].copy_from_slice(&self.incoming[3..3 + n]);
                     *clip_len = n;
@@ -143,6 +160,8 @@ struct Desktop {
     clipboard_panel: bool,
     clipboard: [u8; 1024],
     clip_len: usize,
+    clip_history: ClipboardHistory,
+    clip_selected: usize,
     paste: Option<(usize, usize)>,
     lock: SessionLock,
     capture: CaptureMode,
@@ -150,6 +169,8 @@ struct Desktop {
     hide_cursor: bool,
     image_request: Option<([u8; 37], usize)>,
     close_request: Option<(u32, [u8; 16])>,
+    cpu_percent: u8,
+    ram_percent: u8,
     image: Option<zi_desktop::png::Image>,
     image_name: [u8; 37],
     image_name_len: usize,
@@ -181,6 +202,8 @@ static mut STATE: Desktop = Desktop {
     clipboard_panel: false,
     clipboard: [0; 1024],
     clip_len: 0,
+    clip_history: ClipboardHistory::new(),
+    clip_selected: 0,
     paste: None,
     lock: SessionLock::new(),
     capture: CaptureMode::Off,
@@ -188,6 +211,8 @@ static mut STATE: Desktop = Desktop {
     hide_cursor: false,
     image_request: None,
     close_request: None,
+    cpu_percent: 0,
+    ram_percent: 0,
     image: None,
     image_name: [0; 37],
     image_name_len: 0,

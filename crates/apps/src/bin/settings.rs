@@ -19,7 +19,7 @@ fn main(_: Args) -> u8 {
             c.text(12, 8, BLACK, b"Desktop controls");
             for (row, (flag, label)) in [
                 (DARK, b"Dark mode" as &[u8]), (AUTO_HIDE, b"Hide taskbar"),
-                (RESOURCE, b"Free RAM indicator"), (MINIMAL, b"Minimal desktop effects"),
+                (RESOURCE, b"CPU and RAM indicator"), (MINIMAL, b"Minimal desktop effects"),
             ].into_iter().enumerate() {
                 let y = 32 + row as u16 * 27;
                 c.bevel(12, y, 18, 18, true);
