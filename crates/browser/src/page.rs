@@ -3,7 +3,7 @@ extern crate alloc;
 use alloc::{string::String, vec::Vec};
 
 pub const COLS: usize = 52;
-pub const ROWS: usize = 12;
+pub const ROWS: usize = 11;
 const MAX_LINES: usize = 512;
 
 pub struct Line {

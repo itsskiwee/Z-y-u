@@ -98,6 +98,13 @@ earlier directory copy.
 Tasks lists process memory and state. Select a task and confirm Force close
 to close its window. The desktop process cannot be closed from Tasks.
 
+## Browser
+
+Use Ctrl+L to select the address, then enter an HTTPS URL. Ctrl+J and Ctrl+K
+move between links. Tab cycles the address and navigation buttons. Back,
+Forward and Reload are also available by clicking the buttons. History holds
+the last 16 successful pages for the current browser session.
+
 ## Current limits
 
 The QEMU target has VGA graphics, PS/2 input, IDE storage, and an RTC. Wi-Fi,

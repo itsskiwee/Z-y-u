@@ -159,7 +159,7 @@ This checklist records the requested features for the current build. **Implement
 | Package repositories | P1 | Missing |  |
 | Dependency resolution | P1 | Missing | No on-system package resolver. |
 | Python runtime | P1 | Missing |  |
-| Web browser | P1 | Partial | Verified HTTPS and text rendering. JavaScript, CSS, forms, cookies and images remain open. |
+| Web browser | P1 | Partial | Verified HTTPS, text, links and session navigation history. JavaScript, CSS, forms, cookies and images remain open. |
 | Linux application compatibility | P2 | Missing |  |
 | WebAssembly runtime | P2 | Missing |  |
 | Container support | P2 | Missing |  |

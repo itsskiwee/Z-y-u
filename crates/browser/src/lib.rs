@@ -2,6 +2,7 @@
 
 pub mod page;
 pub mod body;
+pub mod history;
 #[cfg(test)]
 #[allow(dead_code)]
 mod crypto;

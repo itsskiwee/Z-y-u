@@ -5,9 +5,9 @@ extern crate alloc;
 mod crypto;
 mod http;
 mod net;
-use zi_browser::page;
+use zi_browser::{history::History, page};
 
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use aunivra_tiny_abi::{
     entry, key as shortcut,
     user::{self, Args},
@@ -31,6 +31,8 @@ struct Browser {
     page: page::Page,
     first: usize,
     link_focus: Option<usize>,
+    toolbar: Option<u8>,
+    history: History,
     status: &'static [u8],
 }
 
@@ -47,6 +49,8 @@ impl Browser {
             page: page::Page::plain(b"Enter an HTTPS address and press Go.", false),
             first: 0,
             link_focus: None,
+            toolbar: Some(0),
+            history: History::new(),
             status: b"Ready",
         }
     }
@@ -63,7 +67,7 @@ impl Browser {
             if self.selected { WHITE } else { BLACK },
             &self.address[start..self.len],
         );
-        c.button(366, 7, 84, b"Go");
+        Self::button(&mut c, 366, 7, 84, b"Go", self.toolbar == Some(1), true);
         c.text(10, 38, MUTED, self.status);
         c.bevel(8, 59, 444, 241, true);
         for (row, line) in self
@@ -87,15 +91,28 @@ impl Browser {
         }
         c.button(432, 64, 17, b"^");
         c.button(432, 270, 17, b"v");
+        Self::button(&mut c, 12, 273, 76, b"Back", self.toolbar == Some(2), self.history.target(false).is_some());
+        Self::button(&mut c, 92, 273, 76, b"Forward", self.toolbar == Some(3), self.history.target(true).is_some());
+        Self::button(&mut c, 172, 273, 76, b"Reload", self.toolbar == Some(4), self.history.current().is_some());
         c.present();
     }
+    fn button(c: &mut Canvas, x: u16, y: u16, w: u16, label: &[u8], focused: bool, enabled: bool) {
+        c.bevel(x, y, w, 25, focused);
+        let ink = if !enabled { MUTED } else if focused { SELECT } else { BLACK };
+        c.text(x + w.saturating_sub((label.len() * 8) as u16) / 2, y + 4, ink, label);
+    }
     fn go(&mut self, url: &str) {
+        self.load(url, None);
+    }
+    fn load(&mut self, url: &str, history_index: Option<usize>) {
         self.status = b"Connecting...";
         self.selected = false;
         self.link_focus = None;
         self.draw();
         match http::load(url) {
             Ok((address, page, truncated)) => {
+                if let Some(i) = history_index { self.history.select(i, address.clone()); }
+                else { self.history.record(address.clone()); }
                 self.current = address;
                 self.len = self.current.len().min(self.address.len());
                 self.address[..self.len].copy_from_slice(&self.current.as_bytes()[..self.len]);
@@ -106,6 +123,14 @@ impl Browser {
             Err(message) => {
                 self.status = message;
             }
+        }
+    }
+    fn history_action(&mut self, action: u8) {
+        let target = if action == 4 { self.history.current() }
+            else { self.history.target(action == 3) };
+        if let Some((index, address)) = target {
+            let address = address.to_string();
+            self.load(&address, Some(index));
         }
     }
     fn navigate(&mut self) {
@@ -120,8 +145,12 @@ impl Browser {
     }
     fn key(&mut self, key: u8) {
         match key {
-            12 => { self.selected = true; self.link_focus = None; } // Ctrl+L
-            shortcut::SELECT_ALL => { self.selected = true; self.link_focus = None; }
+            12 => { self.selected = true; self.toolbar = Some(0); self.link_focus = None; } // Ctrl+L
+            9 => {
+                let next = self.toolbar.map_or(0, |i| (i + 1) % 5);
+                self.toolbar = Some(next); self.selected = next == 0; self.link_focus = None;
+            }
+            shortcut::SELECT_ALL => { self.selected = true; self.toolbar = Some(0); self.link_focus = None; }
             shortcut::COPY | shortcut::CUT if self.selected => {
                 copy_text(&self.address[..self.len]);
                 if key == shortcut::CUT { self.len = 0; self.selected = false; }
@@ -129,6 +158,7 @@ impl Browser {
             0x89 | 0x8a => { // Ctrl+J and Ctrl+K move between links.
                 if let Some(i) = self.page.next_link(self.link_focus, self.first, key == 0x89) {
                     self.selected = false;
+                    self.toolbar = None;
                     self.link_focus = Some(i);
                     if i < self.first { self.first = i; }
                     if i >= self.first + page::ROWS { self.first = i + 1 - page::ROWS; }
@@ -139,6 +169,8 @@ impl Browser {
                     if let Ok(next) = http::follow(&self.current, &self.page.lines[i].link) {
                         self.go(&next);
                     }
+                } else if let Some(action @ 2..=4) = self.toolbar {
+                    self.history_action(action);
                 } else {
                     self.navigate();
                 }
@@ -150,6 +182,7 @@ impl Browser {
             }
             8 => {
                 self.link_focus = None;
+                self.toolbar = Some(0);
                 if self.selected {
                     self.len = 0;
                     self.selected = false;
@@ -159,6 +192,7 @@ impl Browser {
             }
             b if (33..=126).contains(&b) => {
                 self.link_focus = None;
+                self.toolbar = Some(0);
                 if self.selected {
                     self.len = 0;
                     self.selected = false;
@@ -174,22 +208,31 @@ impl Browser {
     fn click(&mut self, x: u16, y: u16) {
         if y < 35 {
             if x >= 365 {
+                self.toolbar = None;
                 self.navigate();
             } else {
                 self.selected = true;
+                self.toolbar = Some(0);
+                self.link_focus = None;
             }
+        } else if (273..298).contains(&y) && x < 252 {
+            self.toolbar = None; self.selected = false; self.link_focus = None;
+            if x < 90 { self.history_action(2); }
+            else if x < 170 { self.history_action(3); }
+            else { self.history_action(4); }
         } else if x >= 430 && y >= 60 {
             if y < 165 {
                 self.key(0x80);
             } else {
                 self.key(0x81);
             }
-        } else if y >= 64 {
+        } else if (64..64 + page::ROWS as u16 * 18).contains(&y) {
             let row = self.first + ((y - 64) / 18) as usize;
             if let Some(line) = self.page.lines.get(row)
                 && !line.link.is_empty()
                 && let Ok(next) = http::follow(&self.current, &line.link)
             {
+                self.toolbar = None;
                 self.go(&next);
             }
         }

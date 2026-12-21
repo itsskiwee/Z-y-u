@@ -150,7 +150,7 @@ class Qmp:
         time.sleep(.3)
 
     def type_text(self, text):
-        punctuation = {" ": "spc", ">": ("shift", "dot"), "|": ("shift", "backslash"),
+        punctuation = {" ": "spc", ">": ("shift", "dot"), "?": ("shift", "slash"), "|": ("shift", "backslash"),
                        ".": "dot", "/": "slash", ":": ("shift", "semicolon"),
                        "-": "minus", "_": ("shift", "minus"), "=": "equal",
                        "$": ("shift", "4"), "{": ("shift", "bracket_left"),
@@ -204,6 +204,7 @@ def main():
     p.add_argument("--quick-desktop",action="store_true",help="Test desktop keyboard controls and locking")
     p.add_argument("--quick-clipboard",action="store_true",help="Test text clipboard across applications")
     p.add_argument("--quick-address",action="store_true",help="Test browser address editing")
+    p.add_argument("--quick-history",action="store_true",help="Test browser navigation history with live HTTPS")
     p.add_argument("--quick-reject",action="store_true",help="Test rejection of an untrusted TLS certificate")
     p.add_argument("--quick-power", choices=("shutdown", "reboot"), help="Test a guest power command")
     p.add_argument("--url",help="Verify a second HTTPS site using the address bar")
@@ -473,6 +474,37 @@ def main():
                         return
                     time.sleep(.3)
                 raise RuntimeError(f"Guest power command failed. Serial: {log}")
+            if args.quick_history:
+                qmp.key("f6")
+                expect_text(170, 114, "Browser", "browser-ready.ppm")
+
+                def address_is(address):
+                    shot = qmp.screen(temp / "screen.ppm")
+                    return has_text(shot, 180, 145, address) and read_text(shot, 180, 145, 40) == address
+
+                def wait_address(address):
+                    deadline = time.monotonic() + 90
+                    while time.monotonic() < deadline:
+                        if address_is(address):
+                            return
+                        time.sleep(.5)
+                    raise RuntimeError(f"Browser did not navigate to {address}")
+
+                for address in ("https://example.com/", "https://example.com/?z=2"):
+                    qmp.key("ctrl", "l")
+                    qmp.type_text(address)
+                    qmp.key("ret")
+                    wait_address(address)
+                # Ctrl+L leaves focus in the address bar. Tab selects Go, then Back.
+                qmp.key("tab")
+                qmp.key("tab")
+                qmp.key("ret")
+                wait_address("https://example.com/")
+                qmp.key("tab")
+                qmp.key("ret")
+                wait_address("https://example.com/?z=2")
+                print("Browser back and forward navigation passed")
+                return
             if args.quick_https:
                 qmp.key("f6")
                 expect_text(170, 114, "Browser", "browser-ready.ppm")
