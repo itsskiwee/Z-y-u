@@ -77,6 +77,8 @@ selected files between folders. Existing destinations are preserved. The data
 volume has 12 shared file and directory entries, with up to 4 KiB per file and
 a 32-byte path limit after `data/`. Folder renaming and deletion require an
 empty folder. Root shows the read-only boot volume.
+Use V for recent files, K for bookmarks, A to bookmark the current folder,
+I for storage usage, and E to open a terminal in the current folder.
 
 The calculator supports addition, subtraction, multiplication, and division
 with three decimal places. The clock reads the PC real-time clock. In Settings,
@@ -86,7 +88,8 @@ application and press Enter to request that its window close.
 The optional taskbar indicator estimates CPU activity and application RAM use.
 
 Shell supports help, clear, pwd, cd, ls, cat, echo, cp, mv, rm, grep, find,
-ps, top, free, df, mount, mkdir, rmdir, fsck, env, set, unset, lspci, and source.
+ps, top, free, df, mount, mkdir, rmdir, fsck, chmod, stat, env, set, unset,
+lspci, and source.
 Use `set NAME=value` and `$NAME` or `${NAME}` to expand shell variables.
 Up and down recall commands,
 and left and right move the cursor. Pipes and output redirection are bounded
@@ -107,6 +110,8 @@ automatically. Ctrl+L selects the address, the arrow
 keys or scrollbar buttons move through the page, and clicking a linked line
 follows its link. Ctrl+J and Ctrl+K select the next and previous links.
 Enter follows the selected link.
+Tab cycles the address and navigation controls. Back, Forward and Reload
+are available below the page.
 
 The browser uses DNS, TCP, TLS 1.3, and WebPKI certificate validation with
 Mozilla trust roots. The PC clock must be set correctly in UTC. TLS requires
@@ -118,8 +123,9 @@ wire. A partial status appears when a limit is reached. TLS handshake messages
 can span records, including the certificate chains used by Instagram.
 JavaScript, CSS, images, forms, cookies, and a general-purpose modern web
 engine remain unimplemented. Instagram's text response can be fetched over
-verified HTTPS. Its interactive sign-in and feed are unavailable. Networking uses the QEMU user-network addresses
-10.0.2.15, 10.0.2.2, and 10.0.2.3.
+verified HTTPS. Its interactive sign-in and feed are unavailable. The browser
+obtains its IPv4 address, gateway and DNS servers through DHCP. The tested
+Ethernet device is QEMU's NE2000 adapter.
 
 ## Graphics and memory
 
@@ -166,6 +172,10 @@ python tests/boot.py --quick-address
 python tests/desktop.py
 python tests/boot.py --quick-https instagram.com
 python tests/boot.py --quick-reject
+python tests/boot.py --quick-history
+python tests/boot.py --quick-dhcp-timeout
+python tests/permissions.py
+python tests/workflows.py
 python tests/boot.py --quick-power shutdown
 python tests/boot.py --quick-power reboot
 python tests/boot.py --measure-idle
