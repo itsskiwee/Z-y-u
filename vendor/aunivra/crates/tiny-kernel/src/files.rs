@@ -1,4 +1,4 @@
-//! The boot master holds a read-only ustar archive at LBA 49. A separate
+//! The boot master holds a read-only ustar archive at LBA 55. A separate
 //! primary slave holds twelve small files. Only the foreground owns Storage.
 use crate::{
     Console,
@@ -12,10 +12,13 @@ pub struct Storage {
     directory: Sector,
 }
 
+#[cfg(not(feature = "programs"))]
 static mut STORAGE: Storage = Storage {
     block: [0; 512],
     directory: [0; 512],
 };
+#[cfg(feature = "programs")]
+static mut STORAGE: *mut Storage = core::ptr::null_mut();
 
 #[derive(Clone, Copy)]
 pub struct File {
@@ -30,6 +33,14 @@ fn valid_name(name: &[u8]) -> bool {
         && name
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(b))
+}
+
+fn valid_path(path: &[u8]) -> bool {
+    (1..=32).contains(&path.len()) && path.split(|&b| b == b'/').all(valid_name)
+}
+
+fn parent(path: &[u8]) -> Option<usize> {
+    path.iter().rposition(|&b| b == b'/')
 }
 
 fn octal(field: &[u8]) -> Result<u32> {
@@ -86,10 +97,15 @@ fn valid(directory: &Sector, copy: u32) -> bool {
             continue;
         }
         let key = name(entry);
-        if !valid_name(key)
+        if !valid_path(key)
             || entry[key.len()..32].iter().any(|&b| b != 0)
             || entry[34] > 1
-            || entry[35] != 0
+            || entry[35] > 1
+            || (entry[35] == 1 && (entry[32..34] != [0, 0] || word(&entry[36..]) != 0))
+            || parent(key).is_some_and(|p| !(0..SLOTS).any(|j| {
+                let dir = record(directory, j);
+                dir[35] == 1 && name(dir).eq_ignore_ascii_case(&key[..p])
+            }))
             || u16::from_le_bytes([entry[32], entry[33]]) as usize > MAX_FILE
             || (0..i).any(|j| name(record(directory, j)).eq_ignore_ascii_case(key))
         {
@@ -134,14 +150,35 @@ impl Storage {
     /// Write the inactive bank, flush, then publish a new directory in the
     /// other sector. A reset before publication leaves the previous copy usable.
     pub fn change(&mut self, path: &[u8], contents: Option<&[u8]>) -> Result<()> {
+        self.update(path, contents, false)
+    }
+
+    pub fn mkdir(&mut self, path: &[u8]) -> Result<()> {
+        self.update(path, Some(b""), true)
+    }
+
+    fn update(&mut self, path: &[u8], contents: Option<&[u8]>, directory: bool) -> Result<()> {
         let key = path.strip_prefix(b"data/").ok_or(READ_ONLY)?;
-        if !valid_name(key) {
+        if !valid_path(key) {
             return Err(INVALID);
         }
         if contents.is_some_and(|b| b.len() > MAX_FILE) {
             return Err(TOO_BIG);
         }
         self.mount()?;
+        if let Some(p) = parent(key) {
+            let dir = self.lookup(&key[..p]).ok_or(MISSING)?;
+            if record(&self.directory, dir)[35] != 1 { return Err(INVALID); }
+        }
+        if let Some(i) = self.lookup(key) {
+            let is_dir = record(&self.directory, i)[35] == 1;
+            if directory || (is_dir && contents.is_some()) { return Err(INVALID); }
+            if is_dir && (0..SLOTS).any(|j| {
+                let child = name(record(&self.directory, j));
+                child.len() > key.len() && child[key.len()] == b'/'
+                    && child[..key.len()].eq_ignore_ascii_case(key)
+            }) { return Err(INVALID); }
+        }
         let i = match self.lookup(key) {
             Some(i) => i,
             None if contents.is_none() => return Err(MISSING),
@@ -163,6 +200,7 @@ impl Storage {
             entry[..key.len()].copy_from_slice(key);
             entry[32..34].copy_from_slice(&(data.len() as u16).to_le_bytes());
             entry[34] = bank;
+            entry[35] = u8::from(directory);
             entry[36..].copy_from_slice(&crc32(0, data).to_le_bytes());
         }
         let generation = word(&self.directory[8..]).wrapping_add(1);
@@ -175,7 +213,7 @@ impl Storage {
 
     fn boot(&mut self, wanted: &[u8], emit: &mut dyn FnMut(&[u8])) -> Result<Option<File>> {
         let capacity = Disk::Boot.identify(&mut self.block)?;
-        let mut lba = 49;
+        let mut lba = 55;
         for index in 0..=32 {
             if lba >= capacity {
                 return Err(CORRUPT);
@@ -226,13 +264,27 @@ impl Storage {
                 self.boot(b"", emit)?;
                 emit(b"data/");
             }
-            b"data" | b"data/" => {
+            _ if path == b"data" || path.starts_with(b"data/") => {
                 self.mount()?;
+                let prefix = path.strip_prefix(b"data/").unwrap_or(b"");
+                let prefix = prefix.strip_suffix(b"/").unwrap_or(prefix);
+                if !prefix.is_empty() {
+                    if !valid_path(prefix) { return Err(INVALID); }
+                    let i = self.lookup(prefix).ok_or(MISSING)?;
+                    if record(&self.directory, i)[35] != 1 { return Err(INVALID); }
+                }
                 for i in 0..SLOTS {
-                    let key = name(record(&self.directory, i));
-                    if !key.is_empty() {
-                        emit(key);
-                    }
+                    let entry = record(&self.directory, i);
+                    let key = name(entry);
+                    let p = parent(key);
+                    let dir = p.map_or(b"".as_slice(), |n| &key[..n]);
+                    if key.is_empty() || !dir.eq_ignore_ascii_case(prefix) { continue; }
+                    let leaf = p.map_or(key, |n| &key[n + 1..]);
+                    if entry[35] == 1 {
+                        let mut label = [0; 33];
+                        label[..leaf.len()].copy_from_slice(leaf); label[leaf.len()] = b'/';
+                        emit(&label[..leaf.len() + 1]);
+                    } else { emit(leaf); }
                 }
             }
             _ => return Err(INVALID),
@@ -247,12 +299,13 @@ impl Storage {
             }
             return self.boot(path, &mut |_| {})?.ok_or(MISSING);
         };
-        if !valid_name(key) {
+        if !valid_path(key) {
             return Err(INVALID);
         }
         self.mount()?;
         let i = self.lookup(key).ok_or(MISSING)?;
         let entry = record(&self.directory, i);
+        if entry[35] != 0 { return Err(INVALID); }
         let file = File {
             disk: Disk::Data,
             lba: bank_lba(i, entry[34]),
@@ -357,6 +410,18 @@ impl Storage {
 pub fn command(c: &mut Console, cmd: &[u8], args: &[u8]) {
     // Sole entry, called from the non-reentrant command loop. Trap stubs
     // always return to this same foreground stack before servicing a syscall.
+    #[cfg(feature = "programs")]
+    let ptr = unsafe {
+        if STORAGE.is_null() {
+            let Some(memory) = crate::kernel_heap::allocate(core::alloc::Layout::new::<Storage>()) else {
+                c.write(b"kernel heap unavailable\n"); return;
+            };
+            STORAGE = memory.as_ptr().cast();
+            STORAGE.write(Storage { block: [0; 512], directory: [0; 512] });
+        }
+        STORAGE
+    };
+    #[cfg(not(feature = "programs"))]
     let ptr = &raw mut STORAGE;
     let storage = unsafe { &mut *ptr };
     if let Err(err) = storage.command(c, cmd, args) {

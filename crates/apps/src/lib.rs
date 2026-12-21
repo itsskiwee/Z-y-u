@@ -1,6 +1,8 @@
 #![no_std]
 
 pub mod file_store;
+pub mod environment;
+pub mod fat32;
 
 /// Fixed-point arithmetic with three decimal places and checked results.
 #[derive(Clone, Copy, Debug, PartialEq)]

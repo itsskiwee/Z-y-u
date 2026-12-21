@@ -107,6 +107,7 @@ enum Drag {
     Move(usize, u16, u16),
     Resize(usize, u16, u16),
     Scroll(usize, bool, u16),
+    Client(usize, u16, u16),
     Icon(usize, u16, u16),
 }
 

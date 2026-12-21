@@ -145,7 +145,9 @@ class Qmp:
     def type_text(self, text):
         punctuation = {" ": "spc", ">": ("shift", "dot"), "|": ("shift", "backslash"),
                        ".": "dot", "/": "slash", ":": ("shift", "semicolon"),
-                       "-": "minus", "_": ("shift", "minus")}
+                       "-": "minus", "_": ("shift", "minus"), "=": "equal",
+                       "$": ("shift", "4"), "{": ("shift", "bracket_left"),
+                       "}": ("shift", "bracket_right")}
         for char in text:
             key = punctuation.get(char, char)
             keys = key if isinstance(key, tuple) else (key,)
@@ -186,6 +188,10 @@ def main():
     p.add_argument("--https",action="store_true")
     p.add_argument("--quick-https",metavar="URL",help="Test one HTTPS URL immediately after boot")
     p.add_argument("--quick-shell",action="store_true",help="Test shell commands immediately after boot")
+    p.add_argument("--quick-env",action="store_true",help="Test shell environment expansion")
+    p.add_argument("--quick-dirs",action="store_true",help="Test persistent directories and files")
+    p.add_argument("--quick-fat",action="store_true",help="Read the FAT32 EFI partition on the hybrid image")
+    p.add_argument("--quick-files",action="store_true",help="Test file editing, rename, Trash and undo")
     p.add_argument("--quick-pci",action="store_true",help="Test PCI enumeration in the shell")
     p.add_argument("--quick-desktop",action="store_true",help="Test desktop keyboard controls and locking")
     p.add_argument("--quick-clipboard",action="store_true",help="Test text clipboard across applications")
@@ -199,7 +205,7 @@ def main():
     qemu = os.environ.get("QEMU") or shutil.which("qemu-system-i386")
     if not qemu:
         raise SystemExit("qemu-system-i386 is required")
-    boot = ROOT/"build/ziy-boot.img"
+    boot = ROOT/("build/ziy-hybrid.img" if args.quick_fat else "build/ziy-boot.img")
     if not boot.is_file():
         raise SystemExit("Run scripts/build.ps1 first")
     with tempfile.TemporaryDirectory(prefix="ziy-test-") as temporary:
@@ -347,7 +353,88 @@ def main():
                 qmp.type_text("echo one | grep one")
                 qmp.key("ret")
                 expect_text(204, 239, "one", "shell-pipe.ppm")
-                print("Shell commands, output redirection and pipes passed")
+                qmp.type_text("fsck")
+                qmp.key("ret")
+                expect_text(204, 271, "/data: 1 files, 0 directories checked", "shell-fsck.ppm")
+                print("Shell commands, output redirection, pipes and integrity checks passed")
+                return
+            if args.quick_env:
+                qmp.key("f7")
+                expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
+                qmp.type_text("set name=hello")
+                qmp.key("ret")
+                qmp.type_text("echo $name")
+                qmp.key("ret")
+                expect_text(204, 207, "hello", "shell-env.ppm")
+                print("Shell environment expansion passed")
+                return
+            if args.quick_files:
+                qmp.key("f1")
+                expect_text(100, 39, "Files", "files-ready.ppm")
+                qmp.key("n")
+                qmp.type_text("test.txt")
+                qmp.key("ret")
+                qmp.type_text("hello")
+                qmp.key("ctrl", "s")
+                expect_text(113, 100, "test.txt", "files-saved.ppm")
+                qmp.key("r")
+                expect_text(106, 69, "Rename file", "files-rename.ppm")
+                for _ in range(8):
+                    qmp.key("backspace")
+                qmp.type_text("renamed.txt")
+                qmp.key("ret")
+                expect_text(113, 100, "renamed.txt", "files-renamed.ppm")
+                qmp.key("u")
+                expect_text(113, 100, "test.txt", "files-undo-rename.ppm")
+                qmp.key("delete")
+                expect_text(106, 71, "Move to Trash?", "files-trash-prompt.ppm")
+                qmp.key("ret")
+                expect_text(106, 353, "Moved to Trash", "files-trashed.ppm")
+                qmp.key("u")
+                expect_text(113, 100, "test.txt", "files-restored.ppm")
+                qmp.key("ret")
+                expect_text(110, 88, "hello", "files-restored-content.ppm")
+                print("File editing, rename, Trash and undo passed")
+                return
+            if args.quick_dirs:
+                qmp.key("f7")
+                expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
+                for command in ("mkdir work", "cd work", "echo hello > note", "cat note"):
+                    qmp.type_text(command)
+                    qmp.key("ret")
+                expect_text(204, 239, "hello", "directory-file.ppm")
+                qmp.call("system_reset")
+                deadline = time.monotonic() + 45
+                while time.monotonic() < deadline:
+                    if serial.read_text(errors="replace").count("ZIYOU: DESKTOP_READY") >= 2:
+                        break
+                    time.sleep(.2)
+                else:
+                    raise RuntimeError("Guest did not reboot")
+                qmp.key("f7")
+                expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell-reopened.ppm")
+                for command in ("cd work", "cat note"):
+                    qmp.type_text(command)
+                    qmp.key("ret")
+                expect_text(204, 207, "hello", "directory-reopened.ppm")
+                for command in ("cd ..", "rm work/note", "rmdir work", "mkdir work", "cd work", "pwd"):
+                    qmp.type_text(command)
+                    qmp.key("ret")
+                expect_text(204, 319, "/data/work", "directory-removed-recreated.ppm")
+                print("Directory creation, navigation, persistence and removal passed")
+                return
+            if args.quick_fat:
+                qmp.key("f7")
+                expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
+                qmp.type_text("ls /esp/efi/boot")
+                qmp.key("ret")
+                try:
+                    expect_text(204, 191, "BOOTX64.EFI", "fat32-efi.ppm", 15)
+                except RuntimeError:
+                    shot = qmp.screen(temp / "screen.ppm")
+                    print("Shell rows:", [read_text(shot, 204, y, 40) for y in range(159, 384, 16)], flush=True)
+                    raise
+                print("FAT32 partition discovery and directory listing passed")
                 return
             if args.quick_reject:
                 port = untrusted_server(temp)
@@ -499,6 +586,8 @@ def main():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+            if args.screenshots and serial.exists():
+                shutil.copyfile(serial, shots / "serial.log")
             if os.environ.get("ZIYOU_TRACE_INPUT") and serial.exists():
                 shutil.copyfile(serial, ROOT / "build/input-trace.log")
 

@@ -22,6 +22,8 @@ mod net;
 #[cfg(feature = "programs")]
 mod task;
 #[cfg(feature = "programs")]
+mod kernel_heap;
+#[cfg(feature = "programs")]
 mod pci;
 mod timer;
 #[cfg(feature = "graphics")]
@@ -400,6 +402,8 @@ pub extern "C" fn _start(bios: u32, _end: usize, _low: usize) -> ! {
     }
     #[cfg(feature = "programs")]
     task::initialize(_end, _low);
+    #[cfg(feature = "programs")]
+    kernel_heap::initialize();
     #[cfg(feature = "graphics")]
     if matches!(bios, 2 | 3) {
         vga::initialize();
@@ -497,13 +501,13 @@ fn dispatch(console: &mut Console, line: &mut [u8]) {
         }
         console.write(b"Kernel bytes: ");
         write_decimal(console, ptr::addr_of!(__kernel_end) as u32 - 0x1000);
-        let mut p = 0x7400;
-        while p < 0x7c00 && unsafe { ptr::read_volatile(p as *const u32) } == 0xa5a5a5a5 {
+        let mut p = 0xc000;
+        while p < 0x10000 && unsafe { ptr::read_volatile(p as *const u32) } == 0xa5a5a5a5 {
             p += 4;
         }
         console.write(b" stack high water: ");
-        write_decimal(console, 0x7c00 - p);
-        console.write(b"/2048 B\n");
+        write_decimal(console, 0x10000 - p);
+        console.write(b"/16384 B\n");
         #[cfg(feature = "programs")]
         task::report(console);
     } else if command == b"uptime" {

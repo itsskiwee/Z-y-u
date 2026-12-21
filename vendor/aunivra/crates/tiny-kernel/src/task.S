@@ -5,6 +5,10 @@
 tss: .zero 104
 kernel_sp: .zero 4
 kernel_cr0: .zero 4
+.global task_fault_ip, task_fault_code, task_fault_address
+task_fault_ip: .zero 4
+task_fault_code: .zero 4
+task_fault_address: .zero 4
 
 .section .data
 .align 8
@@ -63,6 +67,12 @@ task_tick:
     jmp kernel_return
 
 task_fault:
+    movl 8(%esp), %ecx
+    movl %ecx, task_fault_ip
+    movl 4(%esp), %ecx
+    movl %ecx, task_fault_code
+    movl %cr2, %ecx
+    movl %ecx, task_fault_address
     movl (%esp), %eax          /* normalized exception vector */
     addl $0x100, %eax
 

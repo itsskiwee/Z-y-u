@@ -12,8 +12,8 @@ static mut BOOT_RAM: (usize, usize) = (0, 0);
 
 /// Called only by the UEFI entry path after validating and reserving the archive.
 pub unsafe fn initialize_boot_ram() {
-    let base = unsafe { (0x7000 as *const u32).read_volatile() } as usize;
-    let size = unsafe { (0x7004 as *const u32).read_volatile() } as usize;
+    let base = unsafe { (0x8000 as *const u32).read_volatile() } as usize;
+    let size = unsafe { (0x8004 as *const u32).read_volatile() } as usize;
     if base >= 0x100000 && size != 0 && size % 512 == 0 && base.checked_add(size).is_some() {
         unsafe { BOOT_RAM = (base, size); }
     }
@@ -68,6 +68,12 @@ fn wait(data: bool) -> Result<()> {
 }
 
 impl Disk {
+    /// Read the physical primary master even when the boot archive is in RAM.
+    pub fn read_physical(lba: u32, sector: &mut Sector) -> Result<()> {
+        Self::Boot.command(lba, 0x20)?;
+        receive(sector)
+    }
+
     fn command(self, lba: u32, op: u8) -> Result<()> {
         if lba >= 1 << 28 {
             return Err(INVALID);
@@ -94,7 +100,7 @@ impl Disk {
     pub fn identify(self, sector: &mut Sector) -> Result<u32> {
         let (base, size) = boot_ram();
         if matches!(self, Self::Boot) && base != 0 {
-            return Ok((49 + size / 512) as u32);
+            return Ok((55 + size / 512) as u32);
         }
         self.command(0, 0xec)?;
         receive(sector)?;
@@ -109,7 +115,7 @@ impl Disk {
     pub fn read(self, lba: u32, sector: &mut Sector) -> Result<()> {
         let (base, size) = boot_ram();
         if matches!(self, Self::Boot) && base != 0 {
-            let offset = lba.checked_sub(49).ok_or(INVALID)? as usize * 512;
+            let offset = lba.checked_sub(55).ok_or(INVALID)? as usize * 512;
             if offset >= size { return Err(INVALID); }
             unsafe { core::ptr::copy_nonoverlapping((base + offset) as *const u8, sector.as_mut_ptr(), 512); }
             return Ok(());

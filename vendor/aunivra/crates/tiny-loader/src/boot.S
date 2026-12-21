@@ -24,7 +24,7 @@ boot_start:
 1:
     xorw %ax,%ax
     movw %ax,%es
-    movw $0x7000,%di
+    movw $0x8000,%di
     movl $0xe820,%eax
     movl $0x534d4150,%edx
     movl $20,%ecx
@@ -128,9 +128,9 @@ protected_entry:
     movw %ax, %ss
     movw %ax, %fs
     movw %ax, %gs
-    /* Fill the stack below the boot sector for high-water measurement. */
-    movl $0x7400, %edi
-    movl $512, %ecx
+    /* Fill the reserved kernel stack for high-water measurement. */
+    movl $0xc000, %edi
+    movl $4096, %ecx
     movl $0xa5a5a5a5, %eax
     rep stosl
     movl %edi, %esp

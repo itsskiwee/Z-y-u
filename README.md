@@ -65,9 +65,14 @@ Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V support text in the browser address,
 file editor and shell input, up to 1 KiB.
 
 Files starts in the writable data volume. Press N to name a file, Enter to
-edit, and Ctrl+S to save. Enter opens a selected file, Escape returns to the
-list, and Delete prompts before removing a file. Root shows the read-only
-boot volume. The data volume currently supports 12 files of up to 4 KiB each.
+edit, and Ctrl+S to save. Enter opens a selected file or folder. F creates a
+folder, R renames, B adds a prefix to selected file names, and U undoes a
+recent operation. Delete prompts before moving a file to Trash. T opens Trash,
+where files can be restored or permanently deleted. Escape returns to the list.
+The editor stores a recovery draft while typing. Root shows the read-only boot
+volume. The data volume has 12 shared file and directory entries, with up to
+4 KiB per file and a 32-byte path limit after `data/`. Folder renaming and
+deletion currently require an empty folder.
 
 The calculator supports addition, subtraction, multiplication, and division
 with three decimal places. The clock reads the PC real-time clock. In Settings,
@@ -75,11 +80,15 @@ with three decimal places. The clock reads the PC real-time clock. In Settings,
 contrast. Tasks lists process
 pages and the free physical pages available to applications.
 
-Shell supports help, clear, pwd, cd, ls, cat, echo, cp, mv, rm, grep, find,
-ps, top, free, df, mount, history, lspci, and source. Up and down recall commands,
-and left and right move the cursor. Pipes and output redirection are bounded
-to 4 KiB. Scripts contain one command per line. The current filesystem has
-only the root and data directories.
+Shell supports help, clear, pwd, cd, ls, cat, echo, cp, mv, rm, mkdir, rmdir,
+grep, find, ps, top, free, df, fsck, mount, history, lspci, source, env, set,
+unset and theme. Up and down recall commands, and left and right move the cursor.
+Tab completes names. Ctrl+K searches history, Ctrl+N opens a tab, and Ctrl+J
+toggles split view. Use `set NAME=value` and `$NAME` for shell variables.
+Pipes and output redirection are bounded to 4 KiB. Scripts contain one command
+per line. `fsck` checks the writable data volume. Shell can read short FAT32
+names through `/esp`, for example `ls /esp/efi/boot` and
+`cat /esp/efi/boot/bootx64.efi`. FAT32 writes remain unavailable.
 
 Use `shutdown confirm` or `reboot confirm` for guest power control. Shutdown
 currently requires QEMU's PC ACPI interface.
@@ -138,6 +147,10 @@ python scripts/make-font.py --check
 python tests/boot.py
 python tests/boot.py --https --url https://www.wikipedia.org/ --tls-reject
 python tests/boot.py --quick-shell
+python tests/boot.py --quick-env
+python tests/boot.py --quick-dirs
+python tests/boot.py --quick-fat
+python tests/boot.py --quick-files
 python tests/boot.py --quick-pci
 python tests/boot.py --quick-desktop
 python tests/boot.py --quick-clipboard

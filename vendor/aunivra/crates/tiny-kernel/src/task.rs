@@ -2,7 +2,7 @@
 use crate::{
     Console,
     files::{File, Storage},
-    timer, write_decimal,
+    timer, write_decimal, write_hex_byte,
 };
 use aunivra_tiny_abi::{MAX_ARGS, MAX_PATH, PAGE, Result, TaskInfo, call, error::*};
 use core::{mem::size_of, ptr, slice};
@@ -39,6 +39,14 @@ const _: () = assert!(size_of::<Frame>() == 52);
 
 unsafe extern "C" {
     fn task_resume(frame: *mut Frame) -> u32;
+    static task_fault_ip: u32;
+    static task_fault_code: u32;
+    static task_fault_address: u32;
+}
+
+fn fault_hex(console: &mut Console, value: u32) {
+    console.write(b"0x");
+    for byte in value.to_be_bytes() { write_hex_byte(console, byte); }
 }
 
 // The loader, syscall validator and page table share the same boundaries.
@@ -73,7 +81,8 @@ static mut POOL: Pool = Pool {
     slots: 0,
     map: 0,
 };
-const FIRST: usize = (TABLE + 2 * PAGE) / PAGE;
+// The four pages after the tables are the kernel and interrupt stack.
+const FIRST: usize = 0x10000 / PAGE;
 const HIGH: usize = 0x100000 / PAGE;
 type Slot = Option<Task>;
 
@@ -116,6 +125,13 @@ pub fn report(c: &mut Console) {
 struct Region {
     base: usize,
     pages: usize,
+}
+
+/// Reserve physical pages permanently for kernel-owned allocations.
+pub fn kernel_pages(pages: usize) -> Result<*mut u8> {
+    let mut region = Region::default();
+    region.resize(FIRST * PAGE, pages)?;
+    Ok(region.base as *mut u8)
 }
 
 impl Region {
@@ -187,7 +203,8 @@ impl Drop for Space {
 
 impl Space {
     fn activate(&self) {
-        clear(TABLE + 8 * 4, TABLE + 2 * PAGE);
+        clear(TABLE + 8 * 4, TABLE + 9 * 4);
+        clear(TABLE + PAGE, TABLE + 2 * PAGE);
         if self.text_end == TEXT {
             self.text.map(LEGACY, 7);
         } else {
@@ -400,6 +417,12 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
         call::TICKS => Ok(timer::ticks() as usize),
         call::PAGES => space.resize(a),
         call::PCI_INFO => crate::pci::info(a, b, space),
+        call::READ_SECTOR => {
+            let out = space.output(ptr, 512)?;
+            let sector: &mut [u8; 512] = out.try_into().map_err(|_| POINTER)?;
+            crate::ata_pio::Disk::read_physical(a as u32, sector)?;
+            Ok(512)
+        }
         call::FREE_PAGES => {
             let pool = unsafe { POOL };
             let free = (FIRST..pool.low.min(pool.end)).chain(HIGH..pool.end)
@@ -409,7 +432,7 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
         #[cfg(feature = "ethernet")]
         call::NET_INIT | call::NET_TX | call::NET_RX | call::RANDOM | call::EPOCH =>
             crate::ethernet::syscall(f.eax, a, b, space),
-        call::READ | call::LIST | call::SAVE | call::REMOVE => {
+        call::READ | call::LIST | call::SAVE | call::REMOVE | call::MKDIR => {
             // Copy the name first. The output buffer may overlap its address.
             if b > MAX_PATH {
                 return Err(INVALID);
@@ -444,6 +467,10 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
                 call::SAVE => {
                     fs.change(path, Some(space.input(ptr, len)?))?;
                     Ok(len)
+                }
+                call::MKDIR => {
+                    fs.mkdir(path)?;
+                    Ok(0)
                 }
                 _ => {
                     fs.change(path, None)?;
@@ -701,6 +728,14 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
             if trap >= 0x100 {
                 c.write(b"program fault vector ");
                 write_decimal(c, trap - 0x100);
+                c.write(b" ip ");
+                fault_hex(c, unsafe { ptr::read_volatile(&raw const task_fault_ip) });
+                c.write(b" code ");
+                fault_hex(c, unsafe { ptr::read_volatile(&raw const task_fault_code) });
+                if trap == 0x10e {
+                    c.write(b" address ");
+                    fault_hex(c, unsafe { ptr::read_volatile(&raw const task_fault_address) });
+                }
                 c.put(b'\n');
                 jobs[i] = None;
                 break;
@@ -824,6 +859,7 @@ pub fn run(c: &mut Console, fs: &mut Storage, args: &[u8]) -> Result<()> {
         pages: 7,
     }
     .map(PAGE, 3);
+    Region { base: 0xc000, pages: 4 }.map(0xc000, 3);
     let result =
         launch(&mut table.prefix(1)[0], fs, args).and_then(|_| schedule(&mut table, c, fs));
     for job in table.prefix(table.initialized) {

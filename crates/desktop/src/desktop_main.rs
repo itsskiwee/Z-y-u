@@ -49,7 +49,7 @@ fn main(_: Args) -> u8 {
                 if buttons & 1 != 0 {
                     let window = match drag {
                         Drag::Move(i, ..) | Drag::Resize(i, ..) | Drag::Scroll(i, ..) => Some(i),
-                        Drag::Icon(..) => None,
+                        Drag::Client(..) | Drag::Icon(..) => None,
                     };
                     if let Some(i) = window { damage(&mut pending, d.rect(i)); }
                     d.pointer_move(pos.0, pos.1);

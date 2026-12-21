@@ -30,6 +30,8 @@ pub mod call {
     pub const FREE_PAGES: u32 = 25;
     pub const POWER: u32 = 26;
     pub const PCI_INFO: u32 = 27;
+    pub const MKDIR: u32 = 28;
+    pub const READ_SECTOR: u32 = 29;
 }
 
 /// Desktop key events, separate from ASCII and the application function keys.

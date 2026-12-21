@@ -22,7 +22,7 @@ type GetMap = unsafe extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut us
 type Exit = unsafe extern "efiapi" fn(usize, usize) -> usize;
 type Allocate = unsafe extern "efiapi" fn(u32, u32, usize, *mut u64) -> usize;
 const ERROR: usize = 1 << 63;
-const KERNEL: &[u8; 48 * 512] = include_bytes!(concat!(env!("OUT_DIR"), "/kernel.bin"));
+const KERNEL: &[u8; 54 * 512] = include_bytes!(concat!(env!("OUT_DIR"), "/kernel.bin"));
 const ARCHIVE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot.tar"));
 static mut MAP: [u64; 16384] = [0; 16384];
 
@@ -98,10 +98,10 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const SystemTable) -> 
             serial(b"ZIYOU UEFI: memory map failed\n");
             return ERROR | 9;
         }
-        let low = covered(map, size, stride, 0x1000, 0xc000);
+        let low = covered(map, size, stride, 0x1000, 0x10000);
         // Keep the allocated boot archive outside the kernel's physical pool.
         let end = covered(map, size, stride, 0x100000, 0x8000_0000).min(archive);
-        if low < 0xc000 || end < 0x500000 {
+        if low < 0x10000 || end < 0x500000 {
             serial(b"ZIYOU UEFI: unavailable low/high memory "); hex(low); serial(b" "); hex(end); serial(b"\n");
             return ERROR | 9;
         }
@@ -111,8 +111,8 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const SystemTable) -> 
         unsafe { asm!("cli", options(nomem, nostack)); }
         unsafe { ptr::copy_nonoverlapping(KERNEL.as_ptr(), 0x1000 as *mut u8, KERNEL.len()); }
         unsafe {
-            (0x7000 as *mut u32).write_volatile(archive as u32);
-            (0x7004 as *mut u32).write_volatile(ARCHIVE.len() as u32);
+            (0x8000 as *mut u32).write_volatile(archive as u32);
+            (0x8004 as *mut u32).write_volatile(ARCHIVE.len() as u32);
         }
         vga_mode_12();
         serial(b"ZIYOU UEFI: entering kernel\n");

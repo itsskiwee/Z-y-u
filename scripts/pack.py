@@ -37,7 +37,7 @@ def kernel_image(data):
                 raise ValueError("invalid kernel segment")
             segments.append((off,pa,filesz,memsz))
     end = max(pa+mem for _,pa,_,mem in segments)
-    if min(pa for _,pa,_,_ in segments) != 0x1000 or end > 0x7000:
+    if min(pa for _,pa,_,_ in segments) != 0x1000 or end > 0x7c00:
         raise ValueError(f"kernel ends at {end:#x}, outside low memory")
     if struct.unpack_from("<I",data,24)[0] != 0x1000:
         raise ValueError("unexpected kernel entry")
@@ -57,7 +57,7 @@ def main():
     boot = bytearray(section(a.loader.read_bytes(),".boot"))
     kernel = kernel_image(a.kernel.read_bytes())
     sectors = (len(kernel)+511)//512
-    if len(boot) != 512 or boot[510:] != b"\x55\xaa" or not 1 <= sectors <= 48:
+    if len(boot) != 512 or boot[510:] != b"\x55\xaa" or not 1 <= sectors <= 54:
         raise ValueError("invalid boot sector or kernel size")
     if boot.count(b"SK") != 1:
         raise ValueError("ambiguous sector marker")
@@ -85,7 +85,7 @@ def main():
     image[:512] = boot
     image[512:512+len(kernel)] = kernel
     archive = volume.getvalue()
-    image[49*512:49*512+len(archive)] = archive
+    image[55*512:55*512+len(archive)] = archive
     a.output.parent.mkdir(parents=True,exist_ok=True)
     a.output.write_bytes(image)
     print(f"Kernel {len(kernel)} bytes, {sectors} sectors; archive {len(archive)} bytes")

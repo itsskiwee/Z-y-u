@@ -71,6 +71,16 @@ pub fn remove(name: &[u8]) -> Result<usize> {
     file(call::REMOVE, name, 0, 0)
 }
 
+/// Create a directory on the writable volume.
+pub fn mkdir(name: &[u8]) -> Result<usize> {
+    file(call::MKDIR, name, 0, 0)
+}
+
+/// Read a sector from the primary boot disk. This interface is read-only.
+pub fn read_sector(lba: u32, output: &mut [u8; 512]) -> Result<usize> {
+    count(invoke(call::READ_SECTOR, lba as usize, 0, output.as_mut_ptr() as usize, 0))
+}
+
 /// Set the number of extra pages after this binary's initialized data and BSS.
 /// Returns the base of the region. New pages are zeroed.
 /// # Safety

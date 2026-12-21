@@ -55,7 +55,7 @@ pub const COMMANDS: [&[u8]; APP_COUNT] = [
     b"shell.elf",
 ];
 pub const SIZES: [(u16, u16); APP_COUNT] = [
-    (350, 300),
+    (350, 350),
     (232, 252),
     (216, 120),
     (312, 206),
@@ -145,6 +145,7 @@ pub enum Event {
     Key(u8),
     Click(u16, u16),
     RightClick(u16, u16),
+    Drop(u16, u16),
     Paste(u8),
 }
 
@@ -153,6 +154,13 @@ pub fn event() -> Option<Event> {
     use aunivra_tiny_abi::user;
     let key = user::key(true).ok().flatten()?;
     if key == 0xfd { return Some(Event::Paste(user::key(true).ok().flatten()?)); }
+    if key == 0xfc {
+        let mut bytes = [0u8; 4];
+        for byte in &mut bytes { *byte = user::key(true).ok().flatten()?; }
+        let x = u16::from(bytes[0].saturating_sub(1)) + u16::from(bytes[1].saturating_sub(1)) * 127;
+        let y = u16::from(bytes[2].saturating_sub(1)) + u16::from(bytes[3].saturating_sub(1)) * 127;
+        return Some(Event::Drop(x, y));
+    }
     if key != 0xff {
         return Some(Event::Key(key));
     }

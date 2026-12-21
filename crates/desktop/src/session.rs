@@ -473,11 +473,7 @@ impl Desktop {
                 if key == 27 { self.menu = false; }
                 else if (b'1'..b'1' + APP_COUNT as u8).contains(&key) { self.open((key - b'1') as usize); }
             }
-            9 => if let Some(i) = self.active() {
-                if let Some(j) = (1..=APP_COUNT).map(|n| (i + n) % APP_COUNT).find(|&j| self.visible(j)) {
-                    self.focus(j);
-                }
-            },
+            9 => if let Some(i) = self.active() { self.windows[i].enqueue(&[key]); },
             _ => if let Some(i) = self.active() { self.windows[i].enqueue(&[key]); },
         }
     }
@@ -608,7 +604,15 @@ impl Desktop {
                     let pos = Viewport::scroll_at(track, max, coord, grab, vertical);
                     if vertical { self.windows[i].scroll_y = pos; } else { self.windows[i].scroll_x = pos; }
                     self.drag = Some(Drag::Scroll(i, vertical, grab));
-                } else { self.client_click(i, x, y, 1); }
+                  } else {
+                      self.client_click(i, x, y, 1);
+                      if i == 0 && view.area.contains(x, y) {
+                          let cy = y - view.area.y + self.windows[i].scroll_y;
+                          if (39..199).contains(&cy) {
+                              self.drag = Some(Drag::Client(i, x, y)); self.drag_dirty = false;
+                          }
+                      }
+                  }
             }
             return;
         }
@@ -653,6 +657,9 @@ impl Desktop {
                     if vertical { self.windows[i].scroll_y = pos; } else { self.windows[i].scroll_x = pos; }
                 }
             }
+            Drag::Client(_, start_x, start_y) => {
+                self.drag_dirty |= x.abs_diff(start_x) >= 5 || y.abs_diff(start_y) >= 5;
+            }
             Drag::Icon(..) => {}
         }
     }
@@ -668,6 +675,15 @@ impl Desktop {
                 else { self.save_layout(); }
             }
             Some(Drag::Resize(..)) if self.drag_dirty => self.save_layout(),
+            Some(Drag::Client(i, ..)) if self.drag_dirty => {
+                let view = Viewport::new(self.rect(i), i);
+                if view.area.contains(x, y) {
+                    let cx = x - view.area.x + self.windows[i].scroll_x;
+                    let cy = y - view.area.y + self.windows[i].scroll_y;
+                    self.windows[i].enqueue(&[0xfc, (cx % 127 + 1) as u8, (cx / 127 + 1) as u8,
+                        (cy % 127 + 1) as u8, (cy / 127 + 1) as u8]);
+                }
+            }
             Some(Drag::Icon(i, start_x, start_y)) => {
                 if y >= HEIGHT && (x != start_x || y != start_y) {
                     self.layout.pinned |= 1 << i; self.save_layout();

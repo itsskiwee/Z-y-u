@@ -15,9 +15,30 @@ impl Name {
         out.bytes[..bytes.len()].copy_from_slice(bytes); out.len = bytes.len() as u8;
         Some(out)
     }
+    pub fn from_path(bytes: &[u8]) -> Option<Self> {
+        if bytes.is_empty() || bytes.len() > 32 || bytes.split(|&b| b == b'/').any(|part| Self::new(part).is_none()) { return None; }
+        let mut out = Self::EMPTY;
+        out.bytes[..bytes.len()].copy_from_slice(bytes); out.len = bytes.len() as u8;
+        Some(out)
+    }
+    pub fn parent(self) -> Option<Self> {
+        let n = self.bytes().iter().rposition(|&b| b == b'/')?;
+        Self::from_path(&self.bytes()[..n])
+    }
+    pub fn join(self, leaf: &[u8]) -> Option<Self> {
+        if self.empty() { return Self::new(leaf); }
+        Self::new(leaf)?;
+        let mut bytes = [0; 32]; let n = self.bytes().len();
+        if n + 1 + leaf.len() > bytes.len() { return None; }
+        bytes[..n].copy_from_slice(self.bytes()); bytes[n] = b'/';
+        bytes[n+1..n+1+leaf.len()].copy_from_slice(leaf);
+        Self::from_path(&bytes[..n+1+leaf.len()])
+    }
     pub fn bytes(&self) -> &[u8] { &self.bytes[..usize::from(self.len)] }
     pub fn empty(self) -> bool { self.len == 0 }
-    pub fn reserved(&self) -> bool { self.bytes().get(..3).is_some_and(|p| p.eq_ignore_ascii_case(b"zi-")) }
+    pub fn reserved(&self) -> bool {
+        self.bytes().split(|&b| b == b'/').any(|part| part.eq_ignore_ascii_case(b"prefs") || part.get(..3).is_some_and(|p| p.eq_ignore_ascii_case(b"zi-")))
+    }
     pub fn path(self) -> ([u8; 37], usize) {
         let mut path = [0; 37]; path[..5].copy_from_slice(b"data/");
         path[5..5 + self.bytes().len()].copy_from_slice(self.bytes());
@@ -25,11 +46,13 @@ impl Name {
     }
     pub fn prefixed(self, prefix: &[u8]) -> Option<Self> {
         let mut bytes = [0; 32];
+        let start = self.bytes().iter().rposition(|&b| b == b'/').map_or(0, |n| n + 1);
         let len = prefix.len().checked_add(self.bytes().len())?;
         if len > bytes.len() { return None; }
-        bytes[..prefix.len()].copy_from_slice(prefix);
-        bytes[prefix.len()..len].copy_from_slice(self.bytes());
-        Self::new(&bytes[..len]).filter(|n| !n.reserved())
+        bytes[..start].copy_from_slice(&self.bytes()[..start]);
+        bytes[start..start+prefix.len()].copy_from_slice(prefix);
+        bytes[start+prefix.len()..len].copy_from_slice(&self.bytes()[start..]);
+        Self::from_path(&bytes[..len]).filter(|n| !n.reserved())
     }
 }
 
@@ -50,7 +73,7 @@ impl Trash {
         for (name, row) in out.names.iter_mut().zip(bytes[1..].chunks_exact(33)) {
             let n = usize::from(row[0]);
             if n > 32 || row[1+n..].iter().any(|&b| b != 0) { return None; }
-            if n != 0 { *name = Name::new(&row[1..1+n]).filter(|v| !v.reserved())?; }
+            if n != 0 { *name = Name::from_path(&row[1..1+n]).filter(|v| !v.reserved())?; }
         }
         Some(out)
     }
@@ -67,8 +90,13 @@ pub mod disk {
 
     pub fn exists(name: Name) -> Result<bool, Failure> {
         let mut list = [0; 1024];
-        let n = user::list(b"data", &mut list).map_err(|_| b"Cannot read data volume" as Failure)?;
-        Ok(list[..n].split(|&b| b == b'\n').any(|s| s.eq_ignore_ascii_case(name.bytes())))
+        let (path, n, leaf) = if let Some(parent) = name.parent() {
+            let (path, n) = parent.path(); (path, n, &name.bytes()[parent.bytes().len()+1..])
+        } else {
+            let mut path = [0; 37]; path[..4].copy_from_slice(b"data"); (path, 4, name.bytes())
+        };
+        let n = user::list(&path[..n], &mut list).map_err(|_| b"Cannot read parent directory" as Failure)?;
+        Ok(list[..n].split(|&b| b == b'\n').any(|s| s.strip_suffix(b"/").unwrap_or(s).eq_ignore_ascii_case(leaf)))
     }
 
     /// Copy first and remove the source only after the destination is durable.
@@ -84,6 +112,22 @@ pub mod disk {
         if user::remove(&src[..sn]).is_err() {
             let _ = user::remove(&dst[..dn]);
             return Err(b"Cannot remove source; check both files");
+        }
+        Ok(())
+    }
+
+    /// Move an empty directory without changing its contents.
+    pub fn move_directory(source: Name, destination: Name) -> Result<(), Failure> {
+        if source.empty() || destination.empty() || exists(destination)? { return Err(b"Destination already exists"); }
+        let (src, sn) = source.path(); let (dst, dn) = destination.path();
+        let mut children = [0; 1024];
+        if user::list(&src[..sn], &mut children).map_err(|_| b"Cannot read directory" as Failure)? != 0 {
+            return Err(b"Only empty folders can be renamed");
+        }
+        user::mkdir(&dst[..dn]).map_err(|_| b"Cannot create destination folder" as Failure)?;
+        if user::remove(&src[..sn]).is_err() {
+            let _ = user::remove(&dst[..dn]);
+            return Err(b"Cannot remove source folder");
         }
         Ok(())
     }

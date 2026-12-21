@@ -34,11 +34,11 @@ zi_compat:
     and eax, 0xffffffdf
     mov cr4, eax
     cld
-    mov edi, 0x7400
-    mov ecx, 512
+    mov edi, 0xc000
+    mov ecx, 4096
     mov eax, 0xa5a5a5a5
     rep stosd
-    mov esp, 0x7c00
+    mov esp, 0x10000
     sub esp, 4
     push 0
     push esi

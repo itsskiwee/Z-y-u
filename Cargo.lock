@@ -52,6 +52,7 @@ name = "aunivra-tiny-kernel"
 version = "0.1.0"
 dependencies = [
  "aunivra-tiny-abi",
+ "linked_list_allocator",
 ]
 
 [[package]]

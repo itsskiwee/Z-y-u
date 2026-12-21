@@ -14,7 +14,7 @@ is not a substitute for testing physical hardware.
 | Legacy BIOS | P1 | Implemented for the QEMU PC target. |
 | Physical memory | P0 | Implemented with a page allocator. |
 | Virtual memory | P0 | Partial. Fixed user mappings and guard pages. |
-| Kernel heap | P0 | Missing. |
+| Kernel heap | P0 | Partial. A 16 KiB single-CPU heap owns kernel storage state. General kernel allocation and multicore locking remain open. |
 | Interrupts and exceptions | P0 | Implemented for the current x86 target. |
 | System calls | P0 | Implemented through the Zìyóu ABI. |
 | Process creation and termination | P0 | Implemented for supported ELF32 programs. |
@@ -23,7 +23,7 @@ is not a substitute for testing physical hardware.
 | Kernel/user isolation | P0 | Partial. Ring separation and page permissions, with a shared active page table. |
 | IPC | P0 | Partial. Bounded desktop/application messages. |
 | Hardware abstraction layer | P1 | Missing as a general interface. |
-| Panic and crash reporting | P0 | Partial. Fatal exceptions reach the console and serial output. |
+| Panic and crash reporting | P0 | Partial. User faults report the vector, instruction address, error code and page-fault address to serial. Fatal exceptions reach the console and serial output. Crash dumps remain open. |
 | Dynamic kernel modules | P2 | Missing. |
 
 ## 2. Hardware and drivers
@@ -45,14 +45,14 @@ is not a substitute for testing physical hardware.
 
 | Feature | Priority | Status |
 | --- | --- | --- |
-| VFS | P0 | Partial. A small fixed boot/data namespace. |
-| File creation, reading, writing, deletion | P0 | Implemented on the writable data volume, with 12 files of up to 4 KiB each. |
-| Directory management | P0 | Partial. Fixed root and data directories. |
-| FAT32 | P0 | Missing from the kernel filesystem. |
+| VFS | P0 | Partial. A bounded boot/data namespace with directory entries. A general VFS and mount framework remain open. |
+| File creation, reading, writing, deletion | P0 | Implemented on the writable data volume, with 12 shared file and directory entries and up to 4 KiB per file. |
+| Directory management | P0 | Partial. Nested directories, navigation and empty-directory removal on the data volume. Paths are limited to 32 bytes after `data/`. |
+| FAT32 | P0 | Partial. Userspace reads FAT32 partitions and 8.3 names through `/esp` in Shell. Writes and kernel FAT32 support remain open. |
 | Persistent storage | P0 | Implemented on the separate IDE data image. |
 | File permissions | P0 | Missing. |
 | GPT/MBR, mounting | P1 | Partial. Fixed boot and data volumes, without a general partition or mount manager. |
-| EXT4, integrity checking, journaling | P1 | Missing. The data format has checksums and alternating copies. |
+| EXT4, integrity checking, journaling | P1 | Partial. `fsck` checks data directories and file checksums. The data format has alternating copies. EXT4 and journaling remain open. |
 | NTFS, encryption, compression | P2 | Missing. |
 
 ## 4. Networking
@@ -86,21 +86,22 @@ is not a substitute for testing physical hardware.
 | Interactive shell, executable loader, ELF | P0 | Implemented for static ELF32 programs. |
 | History, pipes, redirection, scripting | P1 | Partial. Bounded 4 KiB streams and one command per script line. |
 | Text editor, process manager | P1 | Partial. Files edits bounded files and Tasks displays processes. |
-| Environment variables, package manager, service manager, POSIX layer | P1 | Missing. |
+| Environment variables, package manager, service manager, POSIX layer | P1 | Partial. Shell variables and expansion work within the shell. Package and service managers and POSIX compatibility remain open. |
 | Resource monitor and configuration | P1 | Partial. Tasks reports pages and Settings controls desktop preferences. |
 
 The shell supports `help`, `clear`, `pwd`, `cd`, `ls`, `cat`, `echo`,
 `cp`, `mv`, `rm`, `grep`, `find`, `ps`, `top`, `free`, `df`, `mount`,
-`history`, `lspci`, and `source`. `shutdown confirm` and `reboot confirm` passed
-in QEMU. Shutdown currently requires QEMU's PC ACPI interface. General
-`mkdir`, `kill`, `ping`, `ip`, `curl`, and `chmod` commands remain open.
+`history`, `lspci`, `source`, `mkdir`, `rmdir`, `fsck`, `env`, `set`, `unset`,
+`theme`, `fatls`, and `fatcat`. `shutdown confirm` and `reboot confirm` passed
+in QEMU. Shutdown currently requires QEMU's PC ACPI interface. `kill`, `ping`,
+`ip`, `curl`, and `chmod` commands remain open.
 
 ## 7. Graphical interface
 
 | Feature | Priority | Status |
 | --- | --- | --- |
 | Compositor, window manager, desktop, launcher | P1 | Implemented in userspace. |
-| File manager, settings, task monitor | P1 | Implemented within the current storage and hardware limits. |
+| File manager, settings, task monitor | P1 | Implemented within the current storage and hardware limits. Files offers tabs, folders, rename, Trash, undo and draft recovery. |
 | Graphical terminal | P1 | Partial. The shell runs in a desktop window. |
 | Fonts | P1 | Implemented with a bitmap font. |
 | Clipboard | P1 | Partial. Text copy, cut, select-all and paste work in the browser address, file editor and shell input, up to 1 KiB. |
