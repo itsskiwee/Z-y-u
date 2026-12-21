@@ -5,6 +5,9 @@ the Aunivra i686 kernel. The current target is a BIOS PC with 16 MiB of RAM,
 standard VGA, a PS/2 mouse and keyboard, IDE storage, and an NE2000 Ethernet
 adapter.
 
+See [Feature status](FEATURE_STATUS.md) for the requested roadmap and the
+current implementation limits.
+
 ## Run
 
 The Windows build uses Rust, Python 3, and QEMU. The pinned Rust toolchains can
@@ -52,6 +55,9 @@ and left and right move the cursor. Pipes and output redirection are bounded
 to 4 KiB. Scripts contain one command per line. The current filesystem has
 only the root and data directories.
 
+Use `shutdown confirm` or `reboot confirm` for guest power control. Shutdown
+currently requires QEMU's PC ACPI interface.
+
 ## Browser
 
 Enter a hostname or HTTPS URL and press Enter or Go. Hostnames use HTTPS
@@ -64,9 +70,13 @@ The browser uses DNS, TCP, TLS 1.3, and WebPKI certificate validation with
 Mozilla trust roots. The PC clock must be set correctly in UTC. TLS requires
 the CPU's RDRAND feature and fails if hardware entropy is unavailable.
 The current renderer displays HTML and plain text with a CP437 bitmap font.
-It supports redirects and chunked responses, with a 128 KiB response limit.
+It supports redirects and chunked responses. The browser streams responses,
+retaining up to 128 KiB of filtered content and reading at most 8 MiB on the
+wire. A partial status appears when a limit is reached. TLS handshake messages
+can span records, including the certificate chains used by Instagram.
 JavaScript, CSS, images, forms, cookies, and a general-purpose modern web
-engine remain unimplemented. Networking uses the QEMU user-network addresses
+engine remain unimplemented. Instagram's text response can be fetched over
+verified HTTPS. Its interactive sign-in and feed are unavailable. Networking uses the QEMU user-network addresses
 10.0.2.15, 10.0.2.2, and 10.0.2.3.
 
 ## Graphics and memory
@@ -79,12 +89,13 @@ driver or general GPU command API yet.
 
 The desktop composes damaged regions in memory, compares them with the last
 presented frame, and copies changed regions to VGA. This avoids displaying
-intermediate drawing operations. VGA presentation can still tear during
-scanout. The two desktop buffers use 300 KiB. Applications sleep while awaiting
+intermediate drawing operations. The copy starts at vertical retrace when
+available. VGA presentation can still tear during scanout. The two desktop
+buffers use 300 KiB. Applications sleep while awaiting
 input. The timer runs at 25 Hz and input packets are drained together. The
 browser allocates its 1 MiB heap only when opened. The automated boot test runs
 with exactly 16 MiB of guest RAM and reports free application pages after
-opening all six programs.
+opening the desktop programs.
 
 On the development machine, the guest reported 13,776 KiB free with all six
 programs open. A 10-second headless QEMU idle sample used 2.81% of one host
@@ -100,6 +111,10 @@ python scripts/make-font.py --check
 python tests/boot.py
 python tests/boot.py --https --url https://www.wikipedia.org/ --tls-reject
 python tests/boot.py --quick-shell
+python tests/boot.py --quick-https instagram.com
+python tests/boot.py --quick-reject
+python tests/boot.py --quick-power shutdown
+python tests/boot.py --quick-power reboot
 python tests/boot.py --measure-idle
 ```
 
