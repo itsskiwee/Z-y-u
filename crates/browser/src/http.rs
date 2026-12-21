@@ -280,7 +280,17 @@ fn request(address: &str) -> Result<Response> {
 }
 
 pub fn load(address: &str) -> Result<(String, Page)> {
-    let mut url = address.to_string();
+    let address = address.trim();
+    if address.is_empty() {
+        return Err(b"Enter a website address");
+    }
+    let mut url = if address.starts_with("https://") {
+        address.to_string()
+    } else if address.contains("://") {
+        return Err(b"Only HTTPS addresses are supported");
+    } else {
+        format!("https://{address}")
+    };
     for _ in 0..6 {
         match request(&url)? {
             Response::Redirect(next) => url = next,

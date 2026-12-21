@@ -212,6 +212,9 @@ impl TlsVerifier<Aes128GcmSha256> for Verifier<'_> {
             core::array::from_fn(|_| CertificateDer::from(&[][..]));
         let mut n = 0;
         for entry in cert.entries.iter().skip(1) {
+            if n == intermediates.len() {
+                return Err(TlsError::InvalidCertificate);
+            }
             let CertificateEntryRef::X509(der) = entry else {
                 return Err(TlsError::InvalidCertificate);
             };

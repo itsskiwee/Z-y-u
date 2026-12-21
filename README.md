@@ -47,7 +47,8 @@ pages and the free physical pages available to applications.
 
 ## Browser
 
-Enter an HTTPS URL and press Enter or Go. Ctrl+L selects the address, the arrow
+Enter a hostname or HTTPS URL and press Enter or Go. Hostnames use HTTPS
+automatically. Ctrl+L selects the address, the arrow
 keys or scrollbar buttons move through the page, and clicking a linked line
 follows its link.
 
@@ -68,7 +69,10 @@ pixel masks into its four hardware planes and scans them out. The CPU still
 issues drawing commands and writes the VGA aperture. There is no modern GPU
 driver or general GPU command API yet.
 
-The desktop redraws damaged regions and applications sleep while awaiting
+The desktop composes damaged regions in memory, compares them with the last
+presented frame, and copies changed regions to VGA. This avoids displaying
+intermediate drawing operations. VGA presentation can still tear during
+scanout. The two desktop buffers use 300 KiB. Applications sleep while awaiting
 input. The timer runs at 25 Hz and input packets are drained together. The
 browser allocates its 1 MiB heap only when opened. The automated boot test runs
 with exactly 16 MiB of guest RAM and reports free application pages after
