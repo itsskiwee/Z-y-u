@@ -3,6 +3,9 @@ use zi_ui::*;
 
 pub const SCREEN: Rect = Rect::new(0, 0, 640, 480);
 pub const BAR: Rect = Rect::new(0, 450, 640, 30);
+const STRIDE: usize = 80;
+const PLANE: usize = STRIDE * 480;
+pub const BUFFER_SIZE: usize = 8 * PLANE;
 static FONT: &[u8; 4096] = include_bytes!("font8x16.bin");
 
 #[derive(Clone, Copy)]
@@ -38,31 +41,89 @@ impl Rect {
     }
 }
 
-pub struct Renderer {
+pub struct Renderer<'a> {
     pub clip: Rect,
-    batch: [Draw; 64],
-    len: usize,
+    buffers: &'a mut [u8],
 }
 
-impl Renderer {
-    pub fn new(clip: Rect) -> Self {
-        Self {
-            clip,
-            batch: [Draw::default(); 64],
-            len: 0,
+impl<'a> Renderer<'a> {
+    pub fn new(clip: Rect, buffers: &'a mut [u8]) -> Self {
+        Self { clip, buffers }
+    }
+    fn pixel_byte(&mut self, offset: usize, bits: u8, color: u8) {
+        if offset >= PLANE || bits == 0 {
+            return;
+        }
+        for plane in 0..4 {
+            let p = &mut self.buffers[plane * PLANE + offset];
+            if color & (1 << plane) != 0 {
+                *p |= bits;
+            } else {
+                *p &= !bits;
+            }
         }
     }
     fn push(&mut self, d: Draw) {
-        self.batch[self.len] = d;
-        self.len += 1;
-        if self.len == self.batch.len() {
-            self.flush();
+        if d.kind == 0 {
+            let left = usize::from(d.x);
+            let right = (left + usize::from(d.w)).min(640);
+            if left >= right {
+                return;
+            }
+            for y in usize::from(d.y)..(usize::from(d.y) + usize::from(d.h)).min(480) {
+                for x in left / 8..right.div_ceil(8) {
+                    let lo = left.saturating_sub(x * 8).min(8);
+                    let hi = right.saturating_sub(x * 8).min(8);
+                    let bits = (0xffu8 >> lo) & (0xffu8 << (8 - hi));
+                    self.pixel_byte(y * STRIDE + x, bits, d.color);
+                }
+            }
+        } else {
+            let x = usize::from(d.x);
+            let y = usize::from(d.y);
+            if x >= 640 {
+                return;
+            }
+            for (row, &bits) in d.mask.iter().enumerate() {
+                if y + row >= 480 {
+                    break;
+                }
+                let offset = (y + row) * STRIDE + x / 8;
+                let shift = x % 8;
+                self.pixel_byte(offset, bits >> shift, d.color);
+                if shift != 0 && x / 8 + 1 < STRIDE {
+                    self.pixel_byte(offset + 1, bits << (8 - shift), d.color);
+                }
+            }
         }
     }
     pub fn flush(&mut self) {
-        if self.len != 0 {
-            let _ = user::video(&self.batch[..self.len]);
-            self.len = 0;
+        let (frame, previous) = self.buffers.split_at_mut(4 * PLANE);
+        let mut left = 80;
+        let mut right = 0;
+        let mut top = 480;
+        let mut bottom = 0;
+        for y in usize::from(self.clip.y)..(usize::from(self.clip.y) + usize::from(self.clip.h)).min(480) {
+            for x in usize::from(self.clip.x) / 8..((usize::from(self.clip.x) + usize::from(self.clip.w)).min(640)).div_ceil(8) {
+                let offset = y * STRIDE + x;
+                if (0..4).any(|p| frame[p * PLANE + offset] != previous[p * PLANE + offset]) {
+                    left = left.min(x);
+                    right = right.max(x + 1);
+                    top = top.min(y);
+                    bottom = bottom.max(y + 1);
+                }
+            }
+        }
+        if left < right && top < bottom &&
+            user::present(frame, (left * 8) as u16, top as u16, (right * 8) as u16, bottom as u16).is_ok()
+        {
+            for p in 0..4 {
+                for y in top..bottom {
+                    let start = p * PLANE + y * STRIDE + left;
+                    let end = p * PLANE + y * STRIDE + right;
+                    previous[start..end].copy_from_slice(&frame[start..end]);
+                }
+            }
         }
     }
     pub fn fill(&mut self, r: Rect, color: u8) {

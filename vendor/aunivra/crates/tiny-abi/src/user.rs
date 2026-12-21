@@ -157,8 +157,17 @@ pub fn close(id: usize) -> Result<usize> {
     count(invoke(call::CLOSE, id, 0, 0, 0))
 }
 
-pub fn video(draws: &[crate::Draw]) -> Result<usize> {
-    count(invoke(call::VIDEO, draws.as_ptr() as usize, draws.len(), 0, 0))
+pub fn present(frame: &[u8], left: u16, top: u16, right: u16, bottom: u16) -> Result<usize> {
+    if frame.len() != 4 * 80 * 480 {
+        return Err(crate::error::INVALID);
+    }
+    count(invoke(
+        call::VIDEO,
+        frame.as_ptr() as usize,
+        usize::from(left) | (usize::from(top) << 16),
+        usize::from(right) | (usize::from(bottom) << 16),
+        0,
+    ))
 }
 
 pub fn palette(index: u8, r: u8, g: u8, b: u8) -> Result<usize> {

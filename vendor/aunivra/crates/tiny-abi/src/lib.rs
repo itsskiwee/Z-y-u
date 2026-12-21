@@ -17,7 +17,7 @@ pub mod call {
     pub const SEND: u32 = 12;
     pub const RECEIVE: u32 = 13;
     pub const CLOSE: u32 = 14;
-    pub const VIDEO: u32 = 15;
+    pub const VIDEO: u32 = 15; // Present a planar 640x480 frame region.
     pub const PALETTE: u32 = 16;
     pub const POINTER: u32 = 17;
     pub const TIME: u32 = 18;

@@ -81,6 +81,7 @@ impl Window {
 }
 
 struct Desktop {
+    buffers: *mut u8,
     windows: [Window; 6],
     order: [usize; 6],
     menu: bool,
@@ -92,6 +93,7 @@ struct Desktop {
 }
 
 static mut STATE: Desktop = Desktop {
+    buffers: core::ptr::null_mut(),
     windows: [const { Window::empty() }; 6],
     order: [0, 1, 2, 3, 4, 5],
     menu: false,
@@ -305,7 +307,9 @@ impl Desktop {
         let Some(clip) = clip.intersection(SCREEN) else {
             return;
         };
-        let mut r = Renderer::new(clip);
+        // Only the desktop accesses these pages, and painting is synchronous.
+        let buffers = unsafe { core::slice::from_raw_parts_mut(self.buffers, render::BUFFER_SIZE) };
+        let mut r = Renderer::new(clip, buffers);
         r.fill(SCREEN, DESKTOP);
         for i in 0..6 {
             let y = 7 + i as u16 * 66;
@@ -362,8 +366,12 @@ impl Desktop {
 }
 
 fn main(_: Args) -> u8 {
+    let Ok(buffers) = (unsafe { user::pages(render::BUFFER_SIZE.div_ceil(4096)) }) else {
+        return 1;
+    };
     palette();
     let d = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    d.buffers = buffers;
     d.preferences();
     if d.prefs[1] != 0 {
         let _ = user::palette(DESKTOP, 64, 73, 94);
