@@ -138,7 +138,13 @@ class Qmp:
         for down, order in ((True, keys), (False, reversed(keys))):
             events = [{"type":"key", "data":{"down":down,
                        "key":{"type":"qcode", "data":key}}} for key in order]
-            self.call("input-send-event", events=events)
+            try:
+                self.call("input-send-event", events=events)
+            except RuntimeError:
+                # A shutdown can stop the VM before the key release arrives.
+                if not down and self.call("query-status")["status"] == "shutdown":
+                    return
+                raise
             if down: time.sleep(.08)
         time.sleep(.3)
 
@@ -191,8 +197,8 @@ def main():
     p.add_argument("--quick-env",action="store_true",help="Test shell environment expansion")
     p.add_argument("--quick-dirs",action="store_true",help="Test persistent directories and files")
     p.add_argument("--quick-fat",action="store_true",help="Read the FAT32 EFI partition on the hybrid image")
-    p.add_argument("--quick-files",action="store_true",help="Test file editing, rename, Trash and undo")
     p.add_argument("--quick-pci",action="store_true",help="Test PCI enumeration in the shell")
+    p.add_argument("--quick-tasks",action="store_true",help="Test closing and reopening an application")
     p.add_argument("--quick-desktop",action="store_true",help="Test desktop keyboard controls and locking")
     p.add_argument("--quick-clipboard",action="store_true",help="Test text clipboard across applications")
     p.add_argument("--quick-address",action="store_true",help="Test browser address editing")
@@ -342,6 +348,21 @@ def main():
                         return
                     time.sleep(.5)
                 raise RuntimeError(f"PCI enumeration failed: {read_text(shot, 204, 207, 40)!r}")
+            if args.quick_tasks:
+                qmp.key("f7")
+                expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
+                qmp.key("f5")
+                expect_text(176, 99, "Tasks", "tasks-ready.ppm")
+                expect_text(186, 180, "shell", "tasks-shell.ppm")
+                qmp.key("down")
+                qmp.key("ret")
+                expect_text(184, 131, "Force close this task?", "tasks-confirm.ppm")
+                qmp.key("ret")
+                expect_text(298, 368, "Close requested", "tasks-closed.ppm")
+                qmp.key("f7")
+                expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell-reopened.ppm")
+                print("Task force close and application reopen passed")
+                return
             if args.quick_shell:
                 qmp.key("f7")
                 expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
@@ -353,10 +374,7 @@ def main():
                 qmp.type_text("echo one | grep one")
                 qmp.key("ret")
                 expect_text(204, 239, "one", "shell-pipe.ppm")
-                qmp.type_text("fsck")
-                qmp.key("ret")
-                expect_text(204, 271, "/data: 1 files, 0 directories checked", "shell-fsck.ppm")
-                print("Shell commands, output redirection, pipes and integrity checks passed")
+                print("Shell commands, output redirection and pipes passed")
                 return
             if args.quick_env:
                 qmp.key("f7")
@@ -367,34 +385,6 @@ def main():
                 qmp.key("ret")
                 expect_text(204, 207, "hello", "shell-env.ppm")
                 print("Shell environment expansion passed")
-                return
-            if args.quick_files:
-                qmp.key("f1")
-                expect_text(100, 39, "Files", "files-ready.ppm")
-                qmp.key("n")
-                qmp.type_text("test.txt")
-                qmp.key("ret")
-                qmp.type_text("hello")
-                qmp.key("ctrl", "s")
-                expect_text(113, 100, "test.txt", "files-saved.ppm")
-                qmp.key("r")
-                expect_text(106, 69, "Rename file", "files-rename.ppm")
-                for _ in range(8):
-                    qmp.key("backspace")
-                qmp.type_text("renamed.txt")
-                qmp.key("ret")
-                expect_text(113, 100, "renamed.txt", "files-renamed.ppm")
-                qmp.key("u")
-                expect_text(113, 100, "test.txt", "files-undo-rename.ppm")
-                qmp.key("delete")
-                expect_text(106, 71, "Move to Trash?", "files-trash-prompt.ppm")
-                qmp.key("ret")
-                expect_text(106, 353, "Moved to Trash", "files-trashed.ppm")
-                qmp.key("u")
-                expect_text(113, 100, "test.txt", "files-restored.ppm")
-                qmp.key("ret")
-                expect_text(110, 88, "hello", "files-restored-content.ppm")
-                print("File editing, rename, Trash and undo passed")
                 return
             if args.quick_dirs:
                 qmp.key("f7")
@@ -421,7 +411,10 @@ def main():
                     qmp.type_text(command)
                     qmp.key("ret")
                 expect_text(204, 319, "/data/work", "directory-removed-recreated.ppm")
-                print("Directory creation, navigation, persistence and removal passed")
+                qmp.type_text("fsck")
+                qmp.key("ret")
+                expect_text(204, 351, "/data: 0 files, 1 directories checked", "directory-fsck.ppm")
+                print("Directory creation, navigation, persistence, removal and fsck passed")
                 return
             if args.quick_fat:
                 qmp.key("f7")

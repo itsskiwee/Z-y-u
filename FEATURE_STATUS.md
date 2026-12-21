@@ -1,152 +1,231 @@
 # Feature status
 
-This is the status of the current builds. **Implemented** means the
-feature exists in the build, **Partial** means the stated scope is limited,
-and **Missing** means the requested capability is still open. QEMU coverage
-is not a substitute for testing physical hardware.
+This checklist records the requested features for the current build. **Implemented** means available within the stated scope. **Partial** means some requested behavior remains open. **Missing** means the capability is unavailable. QEMU coverage does not establish physical hardware compatibility.
 
-## 1. Kernel and architecture
+## 1. Kernel and system architecture
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| x86-64 | P0 | Partial. The x64 UEFI loader enters the 32-bit kernel and applications. A 64-bit kernel remains open. |
-| UEFI boot | P0 | Implemented for the tested x64 QEMU VGA target. Hybrid disk and UEFI ISO boot paths are available. |
-| Legacy BIOS | P1 | Implemented for the QEMU PC target. |
-| Physical memory | P0 | Implemented with a page allocator. |
-| Virtual memory | P0 | Partial. Fixed user mappings and guard pages. |
-| Kernel heap | P0 | Partial. A 16 KiB single-CPU heap owns kernel storage state. General kernel allocation and multicore locking remain open. |
-| Interrupts and exceptions | P0 | Implemented for the current x86 target. |
-| System calls | P0 | Implemented through the Zìyóu ABI. |
-| Process creation and termination | P0 | Implemented for supported ELF32 programs. |
-| CPU scheduling | P0 | Partial. Timer-preempted tasks on one CPU. |
-| Multithreading and SMP | P0 / P1 | Missing. |
-| Kernel/user isolation | P0 | Partial. Ring separation and page permissions, with a shared active page table. |
-| IPC | P0 | Partial. Bounded desktop/application messages. |
-| Hardware abstraction layer | P1 | Missing as a general interface. |
-| Panic and crash reporting | P0 | Partial. User faults report the vector, instruction address, error code and page-fault address to serial. Fatal exceptions reach the console and serial output. Crash dumps remain open. |
-| Dynamic kernel modules | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| x86-64 architecture support | P0 | Partial | The x64 UEFI loader starts an i686 kernel. |
+| UEFI boot support | P0 | Implemented | x64 hybrid disk and ISO tested in QEMU. |
+| Legacy BIOS support | P1 | Partial | QEMU PC boot tested. Physical machines remain unverified. |
+| Physical memory management | P0 | Implemented | Page allocation and reclamation. |
+| Virtual memory management | P0 | Partial | Fixed user mappings and a stack guard page. |
+| Kernel heap allocation | P0 | Partial | 16 KiB single-CPU heap used for filesystem state. |
+| Interrupt handling | P0 | Implemented | x86 interrupts and timer scheduling. |
+| Exception handling | P0 | Implemented | User faults are reported and the task is stopped. |
+| System calls | P0 | Implemented | Private Zìyóu ABI. |
+| Process creation and termination | P0 | Implemented | Static ELF32 programs. |
+| CPU scheduling | P0 | Partial | Timer-preempted scheduling on one CPU. |
+| Multithreading | P0 | Missing | No thread API. |
+| Multicore CPU support (SMP) | P1 | Missing | Single CPU only. |
+| Kernel-space and user-space isolation | P0 | Partial | Ring separation and page permissions with a shared active page table. |
+| Inter-process communication (IPC) | P0 | Partial | Bounded desktop messages and task control. |
+| Hardware abstraction layer | P1 | Missing | No general hardware interface. |
+| Kernel panic and crash reporting | P0 | Partial | Exceptions reach serial output with fault details. Crash dumps remain open. |
+| Dynamic kernel modules | P2 | Missing |  |
 
 ## 2. Hardware and drivers
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| Keyboard | P0 | Implemented for PS/2. |
-| Mouse | P1 | Implemented for PS/2. |
-| Framebuffer graphics | P0 | Partial. Planar VGA mode 12h. |
-| PCI/PCIe enumeration | P0 | Partial. Read-only PCI configuration mechanism 1 enumeration is available through `lspci`; ECAM is absent. |
-| SATA/AHCI, NVMe, USB 2.0/3.0 | P1 | Missing. |
-| Ethernet | P1 | Partial. Fixed-address NE2000 ISA driver. |
-| Wi-Fi, audio output | P1 | Missing from the desktop build. |
-| Integrated and dedicated GPU acceleration | P2 | Missing. |
-| Battery, CPU temperature, ACPI power management | P1 | Missing. |
-| Sleep, hibernation, Bluetooth | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| Keyboard input | P0 | Partial | PS/2 keyboard. |
+| Mouse input | P1 | Partial | PS/2 mouse. |
+| Basic framebuffer graphics | P0 | Partial | Planar VGA mode 12h. |
+| PCI/PCIe device enumeration | P0 | Partial | Read-only PCI configuration mechanism 1. ECAM is absent. |
+| SATA/AHCI storage | P1 | Missing |  |
+| NVMe storage | P1 | Missing |  |
+| USB 2.0 and 3.0 | P1 | Missing |  |
+| Ethernet adapters | P1 | Partial | Fixed-address NE2000 ISA adapter. |
+| Wi-Fi adapters | P1 | Missing |  |
+| Audio output | P1 | Missing | Desktop build has no audio output. |
+| Integrated graphics acceleration | P2 | Missing |  |
+| Dedicated GPU acceleration | P2 | Missing |  |
+| Battery monitoring | P1 | Missing |  |
+| CPU temperature monitoring | P1 | Missing |  |
+| ACPI power management | P1 | Partial | Shutdown uses the QEMU PC ACPI interface. |
+| Sleep and hibernation | P2 | Missing |  |
+| Bluetooth | P2 | Missing |  |
 
 ## 3. Filesystem and storage
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| VFS | P0 | Partial. A bounded boot/data namespace with directory entries. A general VFS and mount framework remain open. |
-| File creation, reading, writing, deletion | P0 | Implemented on the writable data volume, with 12 shared file and directory entries and up to 4 KiB per file. |
-| Directory management | P0 | Partial. Nested directories, navigation and empty-directory removal on the data volume. Paths are limited to 32 bytes after `data/`. |
-| FAT32 | P0 | Partial. Userspace reads FAT32 partitions and 8.3 names through `/esp` in Shell. Writes and kernel FAT32 support remain open. |
-| Persistent storage | P0 | Implemented on the separate IDE data image. |
-| File permissions | P0 | Missing. |
-| GPT/MBR, mounting | P1 | Partial. Fixed boot and data volumes, without a general partition or mount manager. |
-| EXT4, integrity checking, journaling | P1 | Partial. `fsck` checks data directories and file checksums. The data format has alternating copies. EXT4 and journaling remain open. |
-| NTFS, encryption, compression | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| Virtual filesystem (VFS) | P0 | Partial | Bounded boot and data namespaces. General mounts remain open. |
+| File creation, reading, writing and deletion | P0 | Implemented | Writable data volume supports 12 shared entries and 4 KiB per file. |
+| Directory management | P0 | Partial | Nested data directories, 32-byte paths and empty-folder removal. |
+| FAT32 support | P0 | Partial | Read-only 8.3 names in userspace through /esp. Kernel writes and long names remain open. |
+| Persistent storage | P0 | Implemented | Separate IDE data image. |
+| File permissions | P0 | Missing | No ownership or permission enforcement. |
+| GPT and MBR partition support | P1 | Partial | FAT32 reader can discover MBR partitions. General partition management and GPT support remain open. |
+| EXT4 support | P1 | Missing |  |
+| NTFS interoperability | P2 | Missing |  |
+| Storage device mounting | P1 | Partial | Fixed boot and data volumes. |
+| Filesystem integrity checking | P1 | Partial | fsck checks data directories and file checksums. |
+| Journaling filesystem | P1 | Missing | Data uses alternating copies and checksums. |
+| Disk encryption | P2 | Missing |  |
+| Filesystem compression | P2 | Missing | Files can create and extract bounded ZIP archives. |
 
 ## 4. Networking
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| Ethernet, ARP, IPv4, TCP, UDP, DNS | P1 | Partial. Available to the browser through its userspace network stack and fixed QEMU addresses. |
-| IPv6, ICMP, DHCP | P1 | Missing from the desktop build. |
-| Socket API | P1 | Partial. Browser-local TCP and DNS sockets. |
-| TLS | P1 | Implemented for browser TLS 1.3 with certificate and hostname validation. |
-| Firewall, SSH client/server, diagnostics, interface management | P1 | Missing. |
-| VPN | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| Ethernet communication | P1 | Partial | NE2000 driver on the tested QEMU configuration. |
+| ARP | P1 | Partial | Browser userspace network stack. |
+| IPv4 | P1 | Partial | Browser stack uses fixed QEMU addresses. |
+| IPv6 | P1 | Missing |  |
+| TCP | P1 | Partial | Browser-local sockets. |
+| UDP | P1 | Partial | Used for browser DNS. |
+| ICMP | P1 | Missing |  |
+| DHCP client | P1 | Missing |  |
+| DNS resolution | P1 | Partial | Browser uses a fixed QEMU DNS address. |
+| Socket API | P1 | Partial | Browser-local TCP and DNS sockets. |
+| TLS encryption support | P1 | Implemented | Browser TLS 1.3 validates certificates and hostnames. |
+| Firewall | P1 | Missing |  |
+| SSH client and server | P1 | Missing |  |
+| Network diagnostics | P1 | Missing |  |
+| VPN support | P2 | Missing |  |
+| Network interface management | P1 | Missing |  |
 
 ## 5. Security
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| User/admin separation | P0 | Missing. Kernel/user separation exists. |
-| Process isolation and memory protection | P0 | Partial. User mappings and guard pages. |
-| NX | P0 | Missing in the current paging mode. |
-| Secure random | P0 | Partial. Hardware RDRAND is required and failures are reported. |
-| User authentication | P1 | Partial. The manual desktop lock uses a salted PBKDF2 passphrase. Boot login, user accounts, and privilege enforcement remain missing. |
-| ASLR, stack protection, sandboxing, audit logging | P1 | Missing. |
-| Signed updates and package verification | P1 | Missing. |
-| Secure Boot, mandatory access control, TPM, hardware authentication | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| User and administrator privilege separation | P0 | Missing | Kernel and user rings are separate. User accounts are absent. |
+| Process isolation | P0 | Partial | Per-task mappings share an active page table. |
+| Memory access protection | P0 | Partial | Page permissions and stack guards. |
+| Non-executable memory (NX) | P0 | Missing | Current paging mode lacks NX. |
+| Secure random number generation | P0 | Partial | Hardware RDRAND is required and failures are reported. |
+| User authentication | P1 | Partial | Desktop lock uses salted PBKDF2. Boot login and accounts remain open. |
+| Address space layout randomization (ASLR) | P1 | Missing |  |
+| Stack protection | P1 | Partial | Stack guard page. Compiler stack canaries remain open. |
+| Application sandboxing | P1 | Missing |  |
+| Security audit logging | P1 | Missing |  |
+| Signed system updates | P1 | Missing |  |
+| Package signature verification | P1 | Missing |  |
+| Secure Boot compatibility | P2 | Missing | UEFI media is unsigned. |
+| Mandatory access control | P2 | Missing |  |
+| TPM integration | P2 | Missing |  |
+| Hardware-backed authentication | P2 | Missing |  |
 
-## 6. Command line
+## 6. Command-line environment
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| Interactive shell, executable loader, ELF | P0 | Implemented for static ELF32 programs. |
-| History, pipes, redirection, scripting | P1 | Partial. Bounded 4 KiB streams and one command per script line. |
-| Text editor, process manager | P1 | Partial. Files edits bounded files and Tasks displays processes. |
-| Environment variables, package manager, service manager, POSIX layer | P1 | Partial. Shell variables and expansion work within the shell. Package and service managers and POSIX compatibility remain open. |
-| Resource monitor and configuration | P1 | Partial. Tasks reports pages and Settings controls desktop preferences. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| Interactive shell | P0 | Implemented | Graphical shell supports editing and history. |
+| Executable program loader | P0 | Implemented | Static ELF32 loader. |
+| ELF executable support | P0 | Partial | Static i386 executables with bounded segments. |
+| Environment variables | P1 | Partial | Shell-local variables and expansion. |
+| Command history | P1 | Implemented | Bounded recall and search. |
+| Pipes and redirection | P1 | Partial | 4 KiB streams and output redirection. |
+| Shell scripting | P1 | Partial | One command per line through source. |
+| Text editor | P1 | Partial | Files edits 4 KiB documents with draft recovery. |
+| Package manager | P1 | Missing |  |
+| Process manager | P1 | Partial | Tasks can request application window closure. |
+| System resource monitor | P1 | Partial | Tasks reports pages and free memory. |
+| System configuration utilities | P1 | Partial | Settings controls desktop preferences. |
+| Service manager | P1 | Missing |  |
+| POSIX compatibility layer | P1 | Missing |  |
 
-The shell supports `help`, `clear`, `pwd`, `cd`, `ls`, `cat`, `echo`,
-`cp`, `mv`, `rm`, `grep`, `find`, `ps`, `top`, `free`, `df`, `mount`,
-`history`, `lspci`, `source`, `mkdir`, `rmdir`, `fsck`, `env`, `set`, `unset`,
-`theme`, `fatls`, and `fatcat`. `shutdown confirm` and `reboot confirm` passed
-in QEMU. Shutdown currently requires QEMU's PC ACPI interface. `kill`, `ping`,
-`ip`, `curl`, and `chmod` commands remain open.
+## 7. Graphical user interface
 
-## 7. Graphical interface
-
-| Feature | Priority | Status |
-| --- | --- | --- |
-| Compositor, window manager, desktop, launcher | P1 | Implemented in userspace. |
-| File manager, settings, task monitor | P1 | Implemented within the current storage and hardware limits. Files offers tabs, folders, rename, Trash, undo and draft recovery. |
-| Graphical terminal | P1 | Partial. The shell runs in a desktop window. |
-| Fonts | P1 | Implemented with a bitmap font. |
-| Clipboard | P1 | Partial. Text copy, cut, select-all and paste work in the browser address, file editor and shell input, up to 1 KiB. |
-| Notifications | P1 | Partial. Transient desktop messages and quick controls are available. |
-| Display resolution, network settings | P1 | Missing. The display uses fixed 640×480 VGA. |
-| Accessibility | P1 | Partial. Keyboard search, shortcuts, window tiling, four workspaces, high contrast, dark and minimal modes are available. |
-| Multi-monitor, GPU rendering | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| Display server or compositor | P1 | Implemented | Userspace compositor on VGA. |
+| Window manager | P1 | Implemented | Move, resize, tile and switch workspaces. |
+| Desktop environment | P1 | Implemented | Userspace desktop and taskbar. |
+| Application launcher | P1 | Implemented | Start menu and keyboard search. |
+| File manager | P1 | Partial | Tabs, folders, Trash, undo, drafts and bounded ZIPs. |
+| Graphical terminal | P1 | Partial | Shell runs in a desktop window. |
+| System settings | P1 | Partial | Desktop and accessibility preferences. |
+| Font rendering | P1 | Partial | Bitmap font. |
+| Clipboard | P1 | Partial | Text up to 1 KiB. |
+| Notifications | P1 | Partial | Transient desktop messages. |
+| Display resolution management | P1 | Missing | Fixed 640×480 VGA. |
+| Network settings interface | P1 | Missing |  |
+| Multi-monitor support | P2 | Missing |  |
+| Accessibility features | P1 | Partial | Keyboard shortcuts, search, high contrast and minimal mode. |
+| Hardware-accelerated rendering | P2 | Partial | VGA plane operations use the display controller. Modern GPU drivers remain open. |
 
 ## 8. Application ecosystem
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| C library, stable ABI, SDK, GCC/LLVM support, Rust target | P1 | Partial. A private Rust ABI and target specification exist. |
-| Repositories, dependency resolution, Python | P1 | Missing. |
-| Web browser | P1 | Partial. Verified HTTPS and text rendering. JavaScript, CSS, forms, cookies and images are missing. |
-| Linux/Windows application compatibility, WebAssembly, containers | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| Standard C library or equivalent | P1 | Missing |  |
+| Stable application binary interface (ABI) | P1 | Partial | Private Rust ABI is in use. |
+| Software development kit (SDK) | P1 | Missing |  |
+| GCC or LLVM toolchain support | P1 | Partial | Rust builds with LLVM and a custom linker layout. |
+| Rust compilation target | P1 | Implemented | Custom i686 target specification. |
+| Package repositories | P1 | Missing |  |
+| Dependency resolution | P1 | Missing | No on-system package resolver. |
+| Python runtime | P1 | Missing |  |
+| Web browser | P1 | Partial | Verified HTTPS and text rendering. JavaScript, CSS, forms, cookies and images remain open. |
+| Linux application compatibility | P2 | Missing |  |
+| WebAssembly runtime | P2 | Missing |  |
+| Container support | P2 | Missing |  |
+| Windows application compatibility | P2 | Missing |  |
 
-## 9. Memory and performance
+## 9. Memory and performance optimization
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| Minimal services, low kernel footprint, allocation | P0 | Partial. A small kernel, page allocator and application-local heaps. |
-| Demand paging, lazy services, memory-mapped files, copy-on-write, swap | P1 | Missing. |
-| SIMD | P1 | Missing as an application execution contract. |
-| Compressed RAM, adaptive/energy-aware scheduling, deduplication, resource budgets | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| Minimal background services | P0 | Partial | Applications start on demand and wait for input. |
+| Low kernel memory footprint | P0 | Partial | Small fixed kernel and bounded allocations. |
+| Efficient memory allocation | P0 | Partial | Page allocator and bounded heaps. |
+| Demand paging | P1 | Missing |  |
+| Lazy service initialization | P1 | Partial | Desktop applications start on demand. |
+| Memory-mapped files | P1 | Missing |  |
+| Copy-on-write memory | P1 | Missing |  |
+| Swap management | P1 | Missing |  |
+| SIMD instruction support | P1 | Missing | No application execution contract. |
+| Compressed RAM (zram equivalent) | P2 | Missing |  |
+| Adaptive CPU scheduling | P2 | Missing |  |
+| Memory deduplication | P2 | Missing |  |
+| Energy-aware scheduling | P2 | Missing |  |
+| Application resource budgets | P2 | Missing |  |
 
-## 10. Native AI
+## 10. Native AI infrastructure
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| CPU inference, GGUF, quantization, mapped models, local API, model manager, AVX/AVX2, hardware detection | P1 | Missing. |
-| Dynamic inference memory, GPU/NPU compute, KV compression, offloading, distributed inference | P2 | Missing. |
-| AI scheduling, embeddings, agents, benchmarks, energy-aware inference | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| CPU-based inference runtime | P1 | Missing |  |
+| GGUF model support | P1 | Missing |  |
+| Quantized model execution | P1 | Missing |  |
+| Memory-mapped model loading | P1 | Missing |  |
+| Local inference API | P1 | Missing |  |
+| AI model manager | P1 | Missing |  |
+| AVX/AVX2 acceleration | P1 | Missing |  |
+| Runtime hardware capability detection | P1 | Missing | For inference workloads. |
+| Dynamic inference memory allocation | P2 | Missing |  |
+| GPU compute acceleration | P2 | Missing |  |
+| NPU acceleration | P2 | Missing |  |
+| KV cache compression | P2 | Missing |  |
+| Intelligent model offloading | P2 | Missing |  |
+| Distributed inference across computers | P2 | Missing |  |
+| AI workload-aware process scheduling | P2 | Missing |  |
+| Native embedding engine | P2 | Missing |  |
+| Local AI agent runtime | P2 | Missing |  |
+| Inference benchmarking utilities | P2 | Missing | ATLAS integration remains open. |
+| Energy-aware inference | P2 | Missing |  |
 
-## 11. Installation and recovery
+## 11. Installation, maintenance and recovery
 
-| Feature | Priority | Status |
-| --- | --- | --- |
-| Bootable ISO | P0 | Implemented for x64 UEFI El Torito boot in QEMU. Legacy BIOS uses the hybrid disk image. |
-| Virtual machines | P0 | Implemented for the tested QEMU configuration. |
-| USB installation, installer, hardware detection, updates, recovery, crash dumps, diagnostics, rollback | P1 | Missing. |
-| Snapshots, live USB, automated hardware compatibility testing | P2 | Missing. |
+| Feature | Priority | Status | Scope |
+| --- | --- | --- | --- |
+| Bootable ISO image | P0 | Implemented | x64 UEFI ISO tested in QEMU. |
+| Virtual machine compatibility | P0 | Partial | QEMU PC and x64 UEFI configurations tested. |
+| USB installation | P1 | Missing |  |
+| Graphical or CLI installer | P1 | Missing |  |
+| Automatic hardware detection | P1 | Partial | PCI enumeration is available. |
+| System update mechanism | P1 | Missing |  |
+| Recovery mode | P1 | Missing | Editor draft recovery is available. |
+| Crash dumps | P1 | Missing | Serial fault reports are available. |
+| System diagnostics | P1 | Partial | Shell provides memory, PCI and filesystem checks. |
+| Update rollback | P1 | Missing |  |
+| System snapshots | P2 | Missing |  |
+| Live USB environment | P2 | Missing |  |
+| Automated hardware compatibility testing | P2 | Partial | Fixed QEMU configurations have automated boot tests. |
 
 ## Verification
 
-See the commands in [README.md](README.md). Live website access depends on
-network availability, the server's TLS configuration and the guest clock.
-The browser cannot currently run Instagram's JavaScript application or sign in.
+See the commands in [README.md](README.md). Live website access depends on network availability, the server's TLS configuration and the guest clock. The browser can fetch Instagram text over verified HTTPS. Instagram sign-in and its interactive feed remain unavailable.

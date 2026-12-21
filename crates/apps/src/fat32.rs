@@ -40,9 +40,12 @@ impl Volume {
     fn parse(b: &Sector, start: u32, partition: u32) -> Result<Self> {
         let spc = u32::from(b[13]); let reserved = u32::from(u16_at(b, 14));
         let fats = u32::from(b[16]); let total = u32_at(b, 32); let fat_size = u32_at(b, 36);
+        let flags = u16_at(b, 40);
+        let active = if flags & 0x80 != 0 { u32::from(flags & 15) } else { 0 };
         if b[510..] != [0x55,0xaa] || u16_at(b,11) != 512 || !spc.is_power_of_two()
             || spc > 128 || reserved == 0 || !(1..=2).contains(&fats) || u16_at(b,17) != 0
-            || u16_at(b,19) != 0 || u16_at(b,22) != 0 || fat_size == 0 || total > partition
+            || u16_at(b,19) != 0 || u16_at(b,22) != 0 || u16_at(b,42) != 0
+            || active >= fats || fat_size == 0 || total > partition
         { return Err(Error::Invalid); }
         let overhead = reserved.checked_add(fats.checked_mul(fat_size).ok_or(Error::Invalid)?)
             .ok_or(Error::Invalid)?;
@@ -51,7 +54,7 @@ impl Volume {
         if clusters < 65525 || clusters > 0x0fff_ffed || root < 2 || root > clusters + 1
             || u64::from(fat_size) * 128 < u64::from(clusters) + 2 || start.checked_add(total).is_none()
         { return Err(Error::Invalid); }
-        Ok(Self { fat: start + reserved, data: start + overhead, spc, clusters, root })
+        Ok(Self { fat: start + reserved + active * fat_size, data: start + overhead, spc, clusters, root })
     }
     fn cluster_lba(&self, cluster: u32) -> Result<u32> {
         if cluster < 2 || cluster > self.clusters + 1 { return Err(Error::Invalid); }
@@ -178,5 +181,14 @@ mod tests {
         assert!(data[..512].iter().all(|&b| b == b'a')); assert!(data[512..].iter().all(|&b| b == b'b'));
         assert_eq!(volume.read_file(&mut io, b"hello.txt", &mut [0;10]), Err(Error::TooBig));
         assert_eq!(volume.read_file(&mut io, b"dir", &mut data), Err(Error::IsDirectory));
+    }
+
+    #[test]
+    fn selects_the_active_fat() {
+        let mut b = [0;512]; assert!(fixture(0, &mut b));
+        b[16] = 2; b[40] = 0x81; b[32..36].copy_from_slice(&66581u32.to_le_bytes());
+        assert_eq!(Volume::parse(&b, 0, u32::MAX).unwrap().fat, 544);
+        b[40] = 0x82;
+        assert!(Volume::parse(&b, 0, u32::MAX).is_err());
     }
 }

@@ -7,3 +7,5 @@ license.workspace = true
 [dependencies]
 zi-ui = { path = "../ui" }
 aunivra-tiny-abi = { path = "../../vendor/aunivra/crates/tiny-abi" }
+
+miniz_oxide = { version = "=0.8.9", default-features = false }

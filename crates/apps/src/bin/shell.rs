@@ -56,6 +56,7 @@ struct Shell {
     dark: bool,
 }
 impl Shell {
+    #[inline(never)]
     fn new() -> Self {
         let mut s = Self {
             data: true, cwd: [0; 32], cwd_len: 0, env: Environment::new(), lines: [[b' '; COLS]; 64], count: 0,
@@ -507,6 +508,7 @@ impl Shell {
             _ => {}
         }
     }
+    #[inline(never)]
     fn draw(&self) {
         let mut c = Canvas::new();
         c.bevel(6, 6, 424, 246, true);
@@ -672,15 +674,13 @@ fn list_pci(out: &mut Output) -> Result<(), &'static [u8]> {
     Ok(())
 }
 
-// Keep the tab buffers off the guarded user stack during command execution.
-static mut SHELLS: core::mem::MaybeUninit<[Shell; 3]> = core::mem::MaybeUninit::uninit();
-
 fn main(_: Args) -> u8 {
-    let shells = unsafe {
-        let p = core::ptr::addr_of_mut!(SHELLS).cast::<Shell>();
-        for i in 0..3 { p.add(i).write(Shell::new()); }
-        core::slice::from_raw_parts_mut(p, 3)
-    };
+    const TABS: usize = 3;
+    let pages = (core::mem::size_of::<Shell>() * TABS).div_ceil(4096);
+    let Ok(memory) = (unsafe { user::pages(pages) }) else { return 1; };
+    let ptr = memory.cast::<Shell>();
+    for i in 0..TABS { unsafe { ptr.add(i).write(Shell::new()); } }
+    let shells = unsafe { core::slice::from_raw_parts_mut(ptr, TABS) };
     let mut count = 1;
     let mut active = 0;
     let mut split: Option<(usize, usize)> = None;

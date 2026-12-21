@@ -1,11 +1,12 @@
 use aunivra_tiny_abi::{key as shortcut, user::{self, Args}};
 use zi_apps::file_store::{Name, Trash, disk};
+use zi_apps::archive;
 use zi_ui::*;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Location { Root, Data, Trash }
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { List, New, NewDir, Rename, Bulk, Edit, View, Menu, Delete, Recover }
+enum Mode { List, New, NewDir, Rename, Bulk, ZipName, Archive, Edit, View, Menu, Delete, Recover }
 #[derive(Clone, Copy)]
 enum Undo { None, Rename(Name, Name), RenameDir(Name, Name), Restore(usize), Trash(Name) }
 
@@ -16,6 +17,7 @@ struct Files {
     body: [u8; 4096], body_len: usize, cursor: usize, all: bool, dirty: bool,
     menu_y: u16, last_click: Option<(usize, u32)>, is_dir: bool,
     undo: [Undo; 12], undo_len: usize, status: &'static [u8],
+    archive_count: usize, archive_selected: usize, archive_first: usize,
 }
 
 impl Files {
@@ -24,7 +26,8 @@ impl Files {
             selected: 0, first: 0, marked: 0, hidden: false, mode: Mode::List,
             current: Name::EMPTY, field: [0; 32], field_len: 0, body: [0; 4096], body_len: 0,
             cursor: 0, all: false, dirty: false, menu_y: 0, last_click: None, is_dir: false,
-            undo: [Undo::None; 12], undo_len: 0, status: b"" }
+            undo: [Undo::None; 12], undo_len: 0, status: b"",
+            archive_count: 0, archive_selected: 0, archive_first: 0 }
     }
     fn location(&self) -> Location { self.tabs[self.tab] }
     fn label(loc: Location) -> &'static [u8] {
@@ -124,6 +127,7 @@ impl Files {
         self.mode = mode; self.status = b"";
     }
     fn apply_field(&mut self) {
+        if self.mode == Mode::ZipName { self.create_archive(); return; }
         let field = &self.field[..self.field_len];
         if self.mode == Mode::Bulk {
             if field.is_empty() { self.status = b"Enter a prefix"; return; }
@@ -190,6 +194,16 @@ impl Files {
             Location::Root => { let mut p = [0; 37]; p[..name.bytes().len()].copy_from_slice(name.bytes()); (p, name.bytes().len()) },
         };
         if name.bytes().ends_with(b".png") || name.bytes().ends_with(b".PNG") { open_image(&path[..n]); return; }
+        if name.bytes().ends_with(b".zip") || name.bytes().ends_with(b".ZIP") {
+            if let Ok(len) = user::read(&path[..n], &mut self.body) {
+                if let Some(count) = archive::count(&self.body[..len]) {
+                    self.current = name; self.body_len = len; self.archive_count = count;
+                    self.archive_selected = 0; self.archive_first = 0; self.mode = Mode::Archive; self.status = b"";
+                    return;
+                }
+            }
+            self.status = b"Unsupported or damaged ZIP"; return;
+        }
         let editable = self.location() == Location::Data && !name.reserved();
         if editable && user::read(b"data/zi-recovery", &mut self.body).is_ok() { self.mode = Mode::Recover; return; }
         match user::read(&path[..n], &mut self.body) {
@@ -260,6 +274,66 @@ impl Files {
             Err(e) => self.status = e,
         }
     }
+    fn zip_name(&mut self) {
+        self.field.fill(0); self.field_len = 0;
+        if self.marked == 0 {
+            if let Some(name) = self.selected_name() {
+                let leaf = name.bytes().rsplit(|&b| b == b'/').next().unwrap();
+                if leaf.len() + 4 <= self.field.len() {
+                    let n = leaf.len(); self.field[..n].copy_from_slice(leaf);
+                    self.field[n..n+4].copy_from_slice(b".zip"); self.field_len = n + 4;
+                }
+            }
+        }
+        if self.field_len == 0 { self.field[..11].copy_from_slice(b"archive.zip"); self.field_len = 11; }
+        self.mode = Mode::ZipName; self.status = b"";
+    }
+    fn create_archive(&mut self) {
+        let Some(dest) = self.dirs[self.tab].join(&self.field[..self.field_len]).filter(|n| !n.reserved()) else {
+            self.status = b"Invalid archive name"; return;
+        };
+        if !matches!(disk::exists(dest), Ok(false)) { self.status = b"Archive already exists"; return; }
+        let mut output = [0; 4096]; let mut input = [0; 4096];
+        let mut writer = archive::Writer::new(&mut output); let mut count = 0;
+        let names = self.names;
+        for (i, raw) in names[..self.len].split(|&b| b == b'\n').filter(|n| !n.is_empty()).enumerate() {
+            if (self.marked == 0 && i == self.selected) || (i < 16 && self.marked & (1 << i) != 0) {
+                let Some(leaf) = Name::new(raw).filter(|n| !n.reserved()) else { self.status = b"Select files only"; return; };
+                let Some(source) = self.dirs[self.tab].join(raw) else { self.status = b"Invalid source"; return; };
+                let (path, n) = source.path();
+                let Ok(len) = user::read(&path[..n], &mut input) else { self.status = b"Cannot read source"; return; };
+                if writer.add(leaf, &input[..len]).is_none() { self.status = b"ZIP exceeds 4096 bytes"; return; }
+                count += 1;
+            }
+        }
+        if count == 0 { self.status = b"Select files first"; return; }
+        let Some(len) = writer.finish() else { self.status = b"Cannot finish ZIP"; return; };
+        let (path, n) = dest.path();
+        if user::save(&path[..n], &output[..len]).is_err() { self.status = b"Cannot save ZIP"; return; }
+        self.mode = Mode::List; self.status = b"ZIP created"; self.refresh();
+    }
+    fn extract_archive(&mut self, all: bool) {
+        let dir = if self.location() == Location::Data { self.dirs[self.tab] } else { Name::EMPTY };
+        let range = if all { 0..self.archive_count } else { self.archive_selected..self.archive_selected.saturating_add(1).min(self.archive_count) };
+        let mut data = [0; 4096]; let mut done = 0; let mut skipped = 0;
+        for i in range {
+            let result = (|| {
+                let entry = archive::entry(&self.body[..self.body_len], i)?;
+                let leaf = entry.name.rsplit(|&b| b == b'/').next()?;
+                let dest = dir.join(leaf).filter(|n| !n.reserved())?;
+                if !matches!(disk::exists(dest), Ok(false)) { return None; }
+                let len = entry.extract(&mut data)?;
+                let (path, n) = dest.path(); user::save(&path[..n], &data[..len]).ok()?;
+                Some(())
+            })();
+            if result.is_some() { done += 1; } else { skipped += 1; }
+        }
+        self.status = match (done, skipped) {
+            (0, _) => b"Nothing extracted. Check size or existing files.",
+            (_, 0) => b"Extracted here",
+            _ => b"Extracted some files. Others were skipped.",
+        };
+    }
     fn menu_action(&mut self, index: usize) {
         self.mode = Mode::List;
         match (self.location(), index) {
@@ -268,12 +342,13 @@ impl Files {
             (Location::Data, 2) | (Location::Root, 1) => self.copy_path(),
             (Location::Data, 3) | (Location::Trash, 2) => self.delete(),
             (Location::Trash, 1) => self.restore(),
+            (Location::Data, 4) => self.zip_name(),
             _ => {}
         }
     }
     fn menu_labels(&self) -> &'static [&'static [u8]] {
         match self.location() {
-            Location::Data => &[b"Open", b"Rename", b"Copy path", b"Move to Trash"],
+            Location::Data => &[b"Open", b"Rename", b"Copy path", b"Move to Trash", b"Compress to ZIP"],
             Location::Root => &[b"Open", b"Copy path"],
             Location::Trash => &[b"View", b"Restore", b"Delete permanently"],
         }
@@ -289,6 +364,7 @@ impl Files {
                 8 if self.location() == Location::Data => self.go_parent(),
                 b'r' | b'R' if self.location() == Location::Data => self.field_mode(Mode::Rename),
                 b'b' | b'B' if self.location() == Location::Data => self.field_mode(Mode::Bulk),
+                b'z' | b'Z' if self.location() == Location::Data => self.zip_name(),
                 b'u' | b'U' => self.undo(),
                 b'h' | b'H' => { self.hidden = !self.hidden; self.refresh(); }
                 b't' | b'T' => self.go(Location::Trash),
@@ -304,7 +380,7 @@ impl Files {
                 b']' if self.tab + 1 < self.tab_count => { self.tab += 1; self.refresh(); }
                 _ => {}
             },
-            Mode::New | Mode::NewDir | Mode::Rename | Mode::Bulk => match key {
+            Mode::New | Mode::NewDir | Mode::Rename | Mode::Bulk | Mode::ZipName => match key {
                 27 => { self.mode = Mode::List; self.status = b""; }
                 8 if self.field_len > 0 => self.field_len -= 1,
                 b'\n' if self.field_len > 0 => self.apply_field(),
@@ -337,7 +413,20 @@ impl Files {
             },
             Mode::Menu => match key {
                 27 => self.mode = Mode::List,
-                b'1'..=b'4' => self.menu_action((key - b'1') as usize),
+                b'1'..=b'5' => self.menu_action((key - b'1') as usize),
+                _ => {}
+            },
+            Mode::Archive => match key {
+                27 => { self.mode = Mode::List; self.refresh(); }
+                0x80 if self.archive_selected > 0 => {
+                    self.archive_selected -= 1; self.archive_first = self.archive_first.min(self.archive_selected);
+                }
+                0x81 if self.archive_selected + 1 < self.archive_count => {
+                    self.archive_selected += 1;
+                    if self.archive_selected >= self.archive_first + 8 { self.archive_first += 1; }
+                }
+                b'\n' => self.extract_archive(false),
+                b'a' | b'A' => self.extract_archive(true),
                 _ => {}
             },
             Mode::Delete => match key { b'\n' => self.confirm_delete(), 27 => self.mode = Mode::List, _ => {} },
@@ -416,15 +505,28 @@ impl Files {
                     for (i, label) in labels.iter().enumerate() { c.text(105, self.menu_y + 3 + i as u16 * 22, BLACK, label); }
                 }
             }
-            Mode::New | Mode::NewDir | Mode::Rename | Mode::Bulk => {
+            Mode::New | Mode::NewDir | Mode::Rename | Mode::Bulk | Mode::ZipName => {
                 c.text(10, 10, BLACK, match self.mode {
                     Mode::New => b"New file name", Mode::NewDir => b"New folder name",
-                    Mode::Rename => if self.is_dir { b"Rename folder" } else { b"Rename file" }, _ => b"Add prefix to selected files",
+                    Mode::Rename => if self.is_dir { b"Rename folder" } else { b"Rename file" },
+                    Mode::ZipName => b"Create ZIP archive", _ => b"Add prefix to selected files",
                 });
                 c.bevel(10, 34, 320, 26, true); c.text(16, 39, BLACK, &self.field[..self.field_len]);
                 c.button(10, 68, 88, b"Apply"); c.button(104, 68, 88, b"Cancel");
                 if self.mode == Mode::New { c.button(198, 68, 120, b"Folder"); }
                 if self.mode == Mode::NewDir { c.button(198, 68, 120, b"File"); }
+            }
+            Mode::Archive => {
+                c.text(10, 5, BLACK, b"ZIP archive");
+                c.bevel(8, 36, 326, 170, true);
+                for i in self.archive_first..(self.archive_first + 8).min(self.archive_count) {
+                    let y = 39 + (i - self.archive_first) as u16 * 20;
+                    if i == self.archive_selected { c.fill(11, y, 320, 20, SELECT); }
+                    let name = archive::entry(&self.body[..self.body_len], i).map_or(b"Unsupported entry".as_slice(), |e| e.name);
+                    c.text(17, y + 2, if i == self.archive_selected { WHITE } else { BLACK }, &name[..name.len().min(39)]);
+                }
+                c.button(8, 212, 110, b"Extract here"); c.button(124, 212, 100, b"Extract all");
+                c.button(230, 212, 96, b"Back");
             }
             Mode::Edit | Mode::View => {
                 c.text(10, 4, BLACK, self.current.bytes());
@@ -519,10 +621,19 @@ impl Files {
                 }
                 self.mode = Mode::List;
             }
-            Mode::New | Mode::NewDir | Mode::Rename | Mode::Bulk if (68..93).contains(&y) => {
+            Mode::New | Mode::NewDir | Mode::Rename | Mode::Bulk | Mode::ZipName if (68..93).contains(&y) => {
                 if x < 100 { self.key(b'\n'); }
                 else if x >= 198 && self.mode == Mode::New { self.mode = Mode::NewDir; }
                 else if x >= 198 && self.mode == Mode::NewDir { self.mode = Mode::New; }
+                else { self.key(27); }
+            }
+            Mode::Archive if (39..199).contains(&y) => {
+                let i = self.archive_first + usize::from((y - 39) / 20);
+                if i < self.archive_count { self.archive_selected = i; }
+            }
+            Mode::Archive if (212..237).contains(&y) => {
+                if x < 120 { self.extract_archive(false); }
+                else if x < 226 { self.extract_archive(true); }
                 else { self.key(27); }
             }
             Mode::Edit | Mode::View if (201..226).contains(&y) => {

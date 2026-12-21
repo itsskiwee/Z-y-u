@@ -70,7 +70,7 @@ fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
 }
 
 // Each directory describes fixed slots, never disk addresses supplied by media.
-// A record contains name[32], size[2], bank, reserved and the data CRC32.
+// A record contains path[32], size[2], bank, kind and the data CRC32.
 const SLOTS: usize = 12;
 const RECORD: usize = 40;
 const FIRST: usize = 508 - SLOTS * RECORD;

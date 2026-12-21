@@ -168,8 +168,9 @@ pub fn decode(bytes: &[u8]) -> Option<Image> {
     let (width, height) = dimensions?;
     let stride = usize::from(width).div_ceil(2);
     let size = (stride + 1) * usize::from(height);
-    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&data, size).ok()?;
-    if raw.len() != size || raw.chunks_exact(stride + 1).any(|r| r[0] != 0) { return None; }
+    let mut raw = vec![0; size];
+    let n = miniz_oxide::inflate::decompress_slice_iter_to_slice(&mut raw, core::iter::once(data.as_slice()), true, false).ok()?;
+    if n != size || raw.chunks_exact(stride + 1).any(|r| r[0] != 0) { return None; }
     let mut pixels = Vec::with_capacity(stride * usize::from(height));
     for row in raw.chunks_exact(stride + 1) { pixels.extend_from_slice(&row[1..]); }
     Some(Image { width, height, palette: palette?, pixels })
@@ -194,6 +195,9 @@ mod tests {
     fn deflate_matches_zlib() {
         let input: Vec<u8> = (0..150000).map(|i| ((i * 17) ^ (i >> 6)) as u8).collect();
         let compressed = deflate(&input);
-        assert_eq!(miniz_oxide::inflate::decompress_to_vec_zlib(&compressed).unwrap(), input);
+        let mut decoded = vec![0; input.len()];
+        let n = miniz_oxide::inflate::decompress_slice_iter_to_slice(&mut decoded, core::iter::once(compressed.as_slice()), true, false).unwrap();
+        assert_eq!(n, input.len());
+        assert_eq!(decoded, input);
     }
 }

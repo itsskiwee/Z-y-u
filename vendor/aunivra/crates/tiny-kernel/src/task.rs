@@ -15,7 +15,9 @@ const DATA: usize = 0x500000;
 const LIMIT: usize = 0x700000;
 // Leave one unmapped guard page below the downward-growing stack.
 const STACK: usize = 0x701000;
-const TOP: usize = 0x711000;
+// Shell scripts can nest bounded 4 KiB streams. Keep a guard page below
+// a 128 KiB user stack so those calls can report errors safely.
+const TOP: usize = 0x721000;
 
 #[derive(Default)]
 #[repr(C)]

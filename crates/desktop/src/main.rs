@@ -55,7 +55,8 @@ impl Window {
             self.key_len += bytes.len();
         }
     }
-    fn poll(&mut self, clipboard: &mut [u8; 1024], clip_len: &mut usize, image: &mut Option<([u8; 37], usize)>) -> bool {
+    fn poll(&mut self, clipboard: &mut [u8; 1024], clip_len: &mut usize, image: &mut Option<([u8; 37], usize)>,
+        close_request: &mut Option<(u32, [u8; 16])>) -> bool {
         if self.key_len != 0 && user::send(self.id, self.keys[0]).is_ok() {
             self.keys.copy_within(1..self.key_len, 0);
             self.key_len -= 1;
@@ -77,6 +78,11 @@ impl Window {
             if !(2..=FRAME_SIZE).contains(&len) || self.received > len {
                 self.received = 0;
             } else if self.received == len {
+                if len == 23 && self.incoming[2] == 0xfa {
+                    let id = u32::from_le_bytes(self.incoming[3..7].try_into().unwrap());
+                    let mut name = [0; 16]; name.copy_from_slice(&self.incoming[7..23]);
+                    *close_request = Some((id, name)); self.received = 0; return false;
+                }
                 if len >= 3 && self.incoming[2] == 0xfb && len <= 40 {
                     let mut path = [0; 37];
                     path[..len - 3].copy_from_slice(&self.incoming[3..len]);
@@ -143,6 +149,7 @@ struct Desktop {
     capture_heap: bool,
     hide_cursor: bool,
     image_request: Option<([u8; 37], usize)>,
+    close_request: Option<(u32, [u8; 16])>,
     image: Option<zi_desktop::png::Image>,
     image_name: [u8; 37],
     image_name_len: usize,
@@ -180,6 +187,7 @@ static mut STATE: Desktop = Desktop {
     capture_heap: false,
     hide_cursor: false,
     image_request: None,
+    close_request: None,
     image: None,
     image_name: [0; 37],
     image_name_len: 0,

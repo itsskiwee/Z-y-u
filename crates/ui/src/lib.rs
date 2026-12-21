@@ -59,7 +59,7 @@ pub const SIZES: [(u16, u16); APP_COUNT] = [
     (232, 252),
     (216, 120),
     (312, 206),
-    (360, 260),
+    (360, 300),
     (470, 330),
     (444, 310),
 ];
@@ -153,6 +153,18 @@ pub enum Event {
 pub fn event() -> Option<Event> {
     use aunivra_tiny_abi::user;
     let key = user::key(true).ok().flatten()?;
+    decode_event(key)
+}
+
+#[cfg(target_arch = "x86")]
+pub fn try_event() -> Option<Event> {
+    let key = aunivra_tiny_abi::user::key(false).ok().flatten()?;
+    decode_event(key)
+}
+
+#[cfg(target_arch = "x86")]
+fn decode_event(key: u8) -> Option<Event> {
+    use aunivra_tiny_abi::user;
     if key == 0xfd { return Some(Event::Paste(user::key(true).ok().flatten()?)); }
     if key == 0xfc {
         let mut bytes = [0u8; 4];
@@ -171,6 +183,17 @@ pub fn event() -> Option<Event> {
     let x = u16::from(bytes[0].saturating_sub(1)) + u16::from(bytes[1].saturating_sub(1)) * 127;
     let y = u16::from(bytes[2].saturating_sub(1)) + u16::from(bytes[3].saturating_sub(1)) * 127;
     Some(if bytes[4] == 2 { Event::RightClick(x, y) } else { Event::Click(x, y) })
+}
+
+/// Ask the desktop to close a window after the user confirms.
+#[cfg(target_arch = "x86")]
+pub fn close_task(task: &aunivra_tiny_abi::TaskInfo) {
+    let mut packet = [0u8; 23];
+    packet[..2].copy_from_slice(&23u16.to_le_bytes());
+    packet[2] = 0xfa;
+    packet[3..7].copy_from_slice(&task.id.to_le_bytes());
+    packet[7..].copy_from_slice(&task.name);
+    let _ = aunivra_tiny_abi::user::write(&packet);
 }
 
 /// Send text to the desktop clipboard without changing the displayed frame.

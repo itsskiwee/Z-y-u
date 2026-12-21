@@ -16,7 +16,7 @@ fn main(_: Args) -> u8 {
         for i in 0..APP_COUNT {
             if d.windows[i].id == 0 { continue; }
             let first_frame = d.windows[i].frame_len == 0;
-            if d.windows[i].poll(&mut d.clipboard, &mut d.clip_len, &mut d.image_request) {
+            if d.windows[i].poll(&mut d.clipboard, &mut d.clip_len, &mut d.image_request, &mut d.close_request) {
                 active = true;
                 if i == 4 && first_frame {
                     let _ = user::write(b"ZIYOU: FREE_KIB ");
@@ -35,6 +35,14 @@ fn main(_: Args) -> u8 {
         if let Some((path, len)) = d.image_request.take() {
             d.open_image(&path[..len]);
             damage(&mut pending, SCREEN);
+        }
+        if let Some((id, name)) = d.close_request.take() {
+            let mut task = aunivra_tiny_abi::TaskInfo::default();
+            if user::task(id as usize, &mut task) == Ok(true) && task.name == name {
+                if let Some(i) = (0..APP_COUNT).find(|&i| d.windows[i].id == id as usize) {
+                    d.close(i); damage(&mut pending, SCREEN);
+                }
+            }
         }
         let p = user::pointer();
         let pos = ((p & 1023) as u16, ((p >> 10) & 511) as u16);

@@ -74,7 +74,7 @@ tiny_exception_common:
 .section .rodata
 .align 4
 tiny_exception_table:
-/* The linker keeps every handler below 0x7000. */
+/* The linker keeps every handler below the boot sector at 0x7c00. */
 .word tiny_isr_0, tiny_isr_1, tiny_isr_2, tiny_isr_3
 .word tiny_isr_4, tiny_isr_5, tiny_isr_6, tiny_isr_7
 .word tiny_isr_8, tiny_isr_9, tiny_isr_10, tiny_isr_11

@@ -1079,6 +1079,7 @@ name = "zi-apps"
 version = "0.1.0"
 dependencies = [
  "aunivra-tiny-abi",
+ "miniz_oxide",
  "zi-ui",
 ]
 
