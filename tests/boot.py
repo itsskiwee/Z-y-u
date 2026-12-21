@@ -205,6 +205,7 @@ def main():
     p.add_argument("--quick-clipboard",action="store_true",help="Test text clipboard across applications")
     p.add_argument("--quick-address",action="store_true",help="Test browser address editing")
     p.add_argument("--quick-history",action="store_true",help="Test browser navigation history with live HTTPS")
+    p.add_argument("--quick-dhcp-timeout",action="store_true",help="Test DHCP failure on an isolated network")
     p.add_argument("--quick-reject",action="store_true",help="Test rejection of an untrusted TLS certificate")
     p.add_argument("--quick-power", choices=("shutdown", "reboot"), help="Test a guest power command")
     p.add_argument("--url",help="Verify a second HTTPS site using the address bar")
@@ -226,8 +227,9 @@ def main():
             port = port_sock.getsockname()[1]
         serial = temp/"serial.log"
         shutil.copyfile(boot,temp/"boot.img")
+        network = "hubport,id=net0,hubid=0" if args.quick_dhcp_timeout else "user,id=net0"
         command = [qemu,"-machine","pc","-cpu","qemu64,+rdrand","-m","16M","-vga","std",
-                   "-netdev","user,id=net0","-device","ne2k_isa,netdev=net0,iobase=0x300,irq=9",
+                   "-netdev",network,"-device","ne2k_isa,netdev=net0,iobase=0x300,irq=9",
                    "-display","none","-no-shutdown","-boot","c",
                    "-serial","file:serial.log","-qmp",f"tcp:127.0.0.1:{port},server=on,wait=off",
                    "-drive","file=boot.img,format=raw,if=ide,index=0,snapshot=on",
@@ -474,6 +476,13 @@ def main():
                         return
                     time.sleep(.3)
                 raise RuntimeError(f"Guest power command failed. Serial: {log}")
+            if args.quick_dhcp_timeout:
+                qmp.key("f6")
+                expect_text(170, 114, "Browser", "browser-ready.ppm")
+                qmp.key("ret")
+                expect_text(176, 172, "DHCP timed out", "dhcp-timeout.ppm", 45)
+                print("Browser reports DHCP timeout without a lease")
+                return
             if args.quick_history:
                 qmp.key("f6")
                 expect_text(170, 114, "Browser", "browser-ready.ppm")
@@ -516,7 +525,7 @@ def main():
                           "System clock unavailable", "Certificate expired", "Certificate not valid yet",
                           "Unknown certificate issuer", "Certificate chain rejected",
                           "Certificate name mismatch", "TLS signature verification failed",
-                          "Unsupported TLS signature", "TLS handshake failed", "DNS timed out",
+                          "Unsupported TLS signature", "TLS handshake failed", "DNS timed out", "DHCP timed out",
                           "Server returned an HTTP error", "Page exceeds 128 KiB",
                           "Invalid port", "Invalid address", "Invalid host name",
                           "TLS response interrupted", "Only HTML and plain text are displayed")

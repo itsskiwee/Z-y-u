@@ -105,6 +105,10 @@ move between links. Tab cycles the address and navigation buttons. Back,
 Forward and Reload are also available by clicking the buttons. History holds
 the last 16 successful pages for the current browser session.
 
+The browser requests an IPv4 address, gateway and DNS servers through DHCP.
+It reports a timeout when no lease is available. The network stack currently
+uses the QEMU NE2000 Ethernet driver.
+
 ## Current limits
 
 The QEMU target has VGA graphics, PS/2 input, IDE storage, and an RTC. Wi-Fi,

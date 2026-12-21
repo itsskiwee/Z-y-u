@@ -72,13 +72,13 @@ This checklist records the requested features for the current build. **Implement
 | --- | --- | --- | --- |
 | Ethernet communication | P1 | Partial | NE2000 driver on the tested QEMU configuration. |
 | ARP | P1 | Partial | Browser userspace network stack. |
-| IPv4 | P1 | Partial | Browser stack uses fixed QEMU addresses. |
+| IPv4 | P1 | Partial | Browser obtains its address and route through DHCP. |
 | IPv6 | P1 | Missing |  |
 | TCP | P1 | Partial | Browser-local sockets. |
 | UDP | P1 | Partial | Used for browser DNS. |
 | ICMP | P1 | Missing |  |
-| DHCP client | P1 | Missing |  |
-| DNS resolution | P1 | Partial | Browser uses a fixed QEMU DNS address. |
+| DHCP client | P1 | Partial | Browser acquires and renews IPv4 leases through its local network stack. |
+| DNS resolution | P1 | Partial | Browser uses DNS servers supplied by DHCP. |
 | Socket API | P1 | Partial | Browser-local TCP and DNS sockets. |
 | TLS encryption support | P1 | Implemented | Browser TLS 1.3 validates certificates and hostnames. |
 | Firewall | P1 | Missing |  |

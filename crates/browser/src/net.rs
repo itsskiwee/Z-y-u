@@ -5,7 +5,7 @@ use embedded_io::{Error, ErrorKind, ErrorType, Read, Write};
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet},
     phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken},
-    socket::{dns, tcp},
+    socket::{dhcpv4, dns, tcp},
     time::Instant,
     wire::{DnsQueryType, EthernetAddress, IpAddress, IpCidr, Ipv4Address},
 };
@@ -77,9 +77,11 @@ pub struct Network {
     iface: Interface,
     device: Ethernet,
     sockets: SocketSet<'static>,
+    dhcp: SocketHandle,
     dns: SocketHandle,
     tcp: SocketHandle,
     start: u32,
+    configured: bool,
 }
 
 impl Network {
@@ -91,28 +93,32 @@ impl Network {
         let mut device = Ethernet { failed: false };
         let mut config = Config::new(EthernetAddress(mac).into());
         config.random_seed = u64::from_le_bytes(seed);
-        let mut iface = Interface::new(config, &mut device, Instant::from_millis(0));
-        iface.update_ip_addrs(|a| {
-            let _ = a.push(IpCidr::new(IpAddress::v4(10, 0, 2, 15), 24));
-        });
-        iface
-            .routes_mut()
-            .add_default_ipv4_route(Ipv4Address::new(10, 0, 2, 2))
-            .map_err(|_| &b"Route unavailable"[..])?;
+        let iface = Interface::new(config, &mut device, Instant::from_millis(0));
         let mut sockets = SocketSet::new(Vec::new());
+        let dhcp = sockets.add(dhcpv4::Socket::new());
         let queries: Vec<Option<dns::DnsQuery>> = core::iter::once(None).collect();
-        let dns = sockets.add(dns::Socket::new(&[IpAddress::v4(10, 0, 2, 3)], queries));
+        let dns = sockets.add(dns::Socket::new(&[], queries));
         let rx = tcp::SocketBuffer::new(vec![0; 16384]);
         let tx = tcp::SocketBuffer::new(vec![0; 8192]);
         let tcp = sockets.add(tcp::Socket::new(rx, tx));
-        Ok(Self {
+        let mut network = Self {
             iface,
             device,
             sockets,
+            dhcp,
             dns,
             tcp,
             start: user::ticks(),
-        })
+            configured: false,
+        };
+        let start = user::ticks();
+        while !network.configured {
+            network.poll().map_err(|_| b"Ethernet error".as_slice())?;
+            if !network.configured {
+                Self::wait(start).map_err(|_| b"DHCP timed out".as_slice())?;
+            }
+        }
+        Ok(network)
     }
     fn poll(&mut self) -> Result<(), NetError> {
         let elapsed = user::ticks().wrapping_sub(self.start);
@@ -121,6 +127,28 @@ impl Network {
             &mut self.device,
             &mut self.sockets,
         );
+        match self.sockets.get_mut::<dhcpv4::Socket>(self.dhcp).poll() {
+            Some(dhcpv4::Event::Configured(config)) => {
+                self.iface.update_ip_addrs(|addrs| {
+                    addrs.clear();
+                    let _ = addrs.push(IpCidr::Ipv4(config.address));
+                });
+                self.iface.routes_mut().remove_default_ipv4_route();
+                if let Some(router) = config.router {
+                    self.iface.routes_mut().add_default_ipv4_route(router).map_err(|_| NetError::Io)?;
+                }
+                let servers: Vec<IpAddress> = config.dns_servers.iter().copied().map(IpAddress::Ipv4).collect();
+                self.sockets.get_mut::<dns::Socket>(self.dns).update_servers(&servers);
+                self.configured = true;
+            }
+            Some(dhcpv4::Event::Deconfigured) => {
+                self.iface.update_ip_addrs(|addrs| addrs.clear());
+                self.iface.routes_mut().remove_default_ipv4_route();
+                self.sockets.get_mut::<dns::Socket>(self.dns).update_servers(&[]);
+                if core::mem::replace(&mut self.configured, false) { return Err(NetError::Io); }
+            }
+            None => {}
+        }
         if self.device.failed {
             Err(NetError::Io)
         } else {
