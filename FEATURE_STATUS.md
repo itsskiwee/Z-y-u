@@ -135,7 +135,7 @@ This checklist records the requested features for the current build. **Implement
 | Window manager | P1 | Implemented | Move, resize, tile and switch workspaces. |
 | Desktop environment | P1 | Implemented | Userspace desktop and taskbar. |
 | Application launcher | P1 | Implemented | Start menu and keyboard search. |
-| File manager | P1 | Partial | Tabs, folders, copy and move, Trash, undo, drafts and bounded ZIPs. |
+| File manager | P1 | Partial | Tabs, folders, copy and move, Trash, undo, drafts, bookmarks, recent files and bounded ZIPs. |
 | Graphical terminal | P1 | Partial | Shell runs in a desktop window. |
 | System settings | P1 | Partial | Desktop and accessibility preferences. |
 | Font rendering | P1 | Partial | Bitmap font. |

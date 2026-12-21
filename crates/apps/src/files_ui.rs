@@ -1,12 +1,13 @@
 use aunivra_tiny_abi::{key as shortcut, user::{self, Args}};
 use zi_apps::file_store::{Name, Trash, disk};
 use zi_apps::archive;
+use zi_apps::places::{self, Places};
 use zi_ui::*;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Location { Root, Data, Trash }
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { List, New, NewDir, Rename, Bulk, ZipName, Archive, Transfer, Edit, View, Menu, Delete, Recover }
+enum Mode { List, New, NewDir, Rename, Bulk, ZipName, Archive, Transfer, Edit, View, Menu, Delete, Recover, Places }
 #[derive(Clone, Copy)]
 enum Undo { None, Rename(Name, Name), RenameDir(Name, Name), Restore(usize), Trash(Name), Created(Name) }
 
@@ -24,6 +25,7 @@ struct Files {
     undo: [Undo; 12], undo_len: usize, status: &'static [u8],
     archive_count: usize, archive_selected: usize, archive_first: usize,
     copied: [Name; 12], copied_len: usize, cut: bool, transfer: Option<Transfer>,
+    places: Places, places_ready: bool, bookmarks: bool, place_selected: usize,
 }
 
 impl Files {
@@ -34,7 +36,68 @@ impl Files {
             cursor: 0, all: false, dirty: false, menu_y: 0, last_click: None, is_dir: false,
             undo: [Undo::None; 12], undo_len: 0, status: b"",
             archive_count: 0, archive_selected: 0, archive_first: 0,
-            copied: [Name::EMPTY; 12], copied_len: 0, cut: false, transfer: None }
+            copied: [Name::EMPTY; 12], copied_len: 0, cut: false, transfer: None,
+            places: Places::new(), places_ready: true, bookmarks: false, place_selected: 0 }
+    }
+    fn load_places(&mut self) {
+        let mut bytes = [0; places::BYTES];
+        match user::read(b"data/zi-places", &mut bytes) {
+            Ok(n) => match Places::decode(&bytes[..n]) {
+                Some(places) => self.places = places,
+                None => { self.places_ready = false; self.status = b"Places index is damaged"; }
+            },
+            Err(aunivra_tiny_abi::error::MISSING) => {},
+            Err(_) => { self.places_ready = false; self.status = b"Cannot read places index"; }
+        }
+    }
+    fn save_places(&mut self, previous: Places) -> bool {
+        if !self.places_ready || user::save(b"data/zi-places", &self.places.encode()).is_err() {
+            self.places = previous; self.status = b"Cannot save places. Check free slots."; return false;
+        }
+        true
+    }
+    fn remember(&mut self, name: Name) {
+        if !self.places_ready { return; }
+        let previous = self.places;
+        if self.places.accessed(name) { self.save_places(previous); }
+    }
+    fn show_places(&mut self, bookmarks: bool) {
+        self.mode = Mode::Places; self.bookmarks = bookmarks; self.place_selected = 0; self.status = b"";
+    }
+    fn place_list(&self) -> &[Name] {
+        if self.bookmarks { &self.places.bookmarks } else { &self.places.recent }
+    }
+    fn bookmark_folder(&mut self) {
+        if self.location() != Location::Data { self.status = b"Open a data folder first"; return; }
+        let previous = self.places;
+        match self.places.bookmark(self.dirs[self.tab]) {
+            Ok(()) => if self.save_places(previous) { self.bookmarks = true; self.place_selected = 0; self.status = b"Folder bookmarked"; },
+            Err(e) => self.status = e,
+        }
+    }
+    fn remove_place(&mut self) {
+        if self.place_list().get(self.place_selected).is_none_or(|n| n.empty()) { return; }
+        let previous = self.places;
+        self.places.remove(self.bookmarks, self.place_selected);
+        if self.save_places(previous) { self.place_selected = 0; self.status = b"Removed from places"; }
+    }
+    fn open_place(&mut self) {
+        let Some(name) = self.place_list().get(self.place_selected).copied().filter(|n| !n.empty()) else { return; };
+        if !matches!(disk::exists(name), Ok(true)) { self.status = b"This place no longer exists"; return; }
+        if self.bookmarks {
+            let (path, n) = name.path(); let mut list = [0; 1024];
+            if user::list(&path[..n], &mut list).is_err() { self.status = b"This folder is unavailable"; return; }
+            self.tabs[self.tab] = Location::Data; self.dirs[self.tab] = name;
+            self.mode = Mode::List; self.status = b""; self.refresh();
+        } else {
+            let parent = name.parent().unwrap_or(Name::EMPTY);
+            let leaf = name.bytes().rsplit(|&b| b == b'/').next().unwrap();
+            self.tabs[self.tab] = Location::Data; self.dirs[self.tab] = parent;
+            self.mode = Mode::List; self.status = b""; self.refresh();
+            let selected = self.names().position(|n| n.eq_ignore_ascii_case(leaf));
+            if let Some(i) = selected { self.selected = i; self.first = i.saturating_sub(7); self.open(); }
+            else { self.mode = Mode::Places; self.status = b"This file is unavailable"; }
+        }
     }
     fn location(&self) -> Location { self.tabs[self.tab] }
     fn label(loc: Location) -> &'static [u8] {
@@ -201,12 +264,16 @@ impl Files {
             Location::Trash => match disk::trash_slot(name) { Ok(i) => Trash::slot(i).path(), Err(e) => { self.status = e; return; } },
             Location::Root => { let mut p = [0; 37]; p[..name.bytes().len()].copy_from_slice(name.bytes()); (p, name.bytes().len()) },
         };
-        if name.bytes().ends_with(b".png") || name.bytes().ends_with(b".PNG") { open_image(&path[..n]); return; }
+        if name.bytes().ends_with(b".png") || name.bytes().ends_with(b".PNG") {
+            if self.location() == Location::Data { self.remember(name); }
+            open_image(&path[..n]); return;
+        }
         if name.bytes().ends_with(b".zip") || name.bytes().ends_with(b".ZIP") {
             if let Ok(len) = user::read(&path[..n], &mut self.body) {
                 if let Some(count) = archive::count(&self.body[..len]) {
                     self.current = name; self.body_len = len; self.archive_count = count;
                     self.archive_selected = 0; self.archive_first = 0; self.mode = Mode::Archive; self.status = b"";
+                    if self.location() == Location::Data { self.remember(name); }
                     return;
                 }
             }
@@ -218,6 +285,7 @@ impl Files {
             Ok(len) if self.body[..len].iter().all(|&b| b == b'\n' || (32..=126).contains(&b)) => {
                 self.current = name; self.body_len = len; self.cursor = len; self.all = false; self.dirty = false;
                 self.mode = if editable { Mode::Edit } else { Mode::View }; self.status = b"";
+                if self.location() == Location::Data { self.remember(name); }
             }
             _ => self.status = b"This file cannot be displayed as text",
         }
@@ -237,6 +305,7 @@ impl Files {
         if user::save(&path[..n], &self.body[..self.body_len]).is_err() { self.status = b"Save failed. Check free slots."; return; }
         let _ = user::remove(b"data/zi-recovery");
         self.dirty = false; self.mode = Mode::List; self.status = b"Saved"; self.refresh();
+        self.remember(self.current);
     }
     fn insert(&mut self, b: u8) {
         if b != b'\n' && !(32..=126).contains(&b) { return; }
@@ -437,6 +506,9 @@ impl Files {
                 b'u' | b'U' => self.undo(),
                 b'h' | b'H' => { self.hidden = !self.hidden; self.refresh(); }
                 b't' | b'T' => self.go(Location::Trash),
+                b'v' | b'V' => self.show_places(false),
+                b'k' | b'K' => self.show_places(true),
+                b'a' | b'A' => { self.show_places(true); self.bookmark_folder(); }
                 b' ' if self.location() == Location::Data && self.selected < 16 => self.marked ^= 1 << self.selected,
                 shortcut::SELECT_ALL if self.location() == Location::Data => self.marked = (1u16 << self.names().count().min(12)) - 1,
                 shortcut::COPY => self.copy_selection(false),
@@ -512,6 +584,16 @@ impl Files {
                 b'\n' | b'r' | b'R' => self.restore_recovery(),
                 _ => {}
             },
+            Mode::Places => match key {
+                27 => { self.mode = Mode::List; self.status = b""; }
+                b'1' | b'2' => { self.bookmarks = key == b'2'; self.place_selected = 0; self.status = b""; }
+                0x80 if self.place_selected > 0 => self.place_selected -= 1,
+                0x81 if self.place_list().get(self.place_selected + 1).is_some_and(|n| !n.empty()) => self.place_selected += 1,
+                b'\n' => self.open_place(),
+                b'a' | b'A' => self.bookmark_folder(),
+                b'd' | b'D' => self.remove_place(),
+                _ => {}
+            },
         }
     }
     fn restore_recovery(&mut self) {
@@ -574,7 +656,8 @@ impl Files {
                         if dir.is_empty() { 5 } else { crumb[5] = b'/'; crumb[6..6+dir.len()].copy_from_slice(dir); 6+dir.len() }
                     }
                 };
-                c.text(10, 276, MUTED, &crumb[..n]);
+                c.text(10, 276, MUTED, &crumb[..n.min(28)]);
+                c.button(245, 270, 82, b"Places");
                 if self.mode == Mode::Menu {
                     let labels = self.menu_labels();
                     c.bevel(95, self.menu_y, 235, 4 + labels.len() as u16 * 22, false);
@@ -653,6 +736,19 @@ impl Files {
                 c.text(10, 12, BLACK, b"An unsaved document was recovered.");
                 c.button(10, 44, 96, b"Restore"); c.button(112, 44, 96, b"Discard");
             }
+            Mode::Places => {
+                c.bevel(8, 5, 100, 25, !self.bookmarks); c.text(16, 10, BLACK, b"Recent files");
+                c.bevel(114, 5, 108, 25, self.bookmarks); c.text(122, 10, BLACK, b"Bookmarks");
+                c.bevel(8, 36, 326, 170, true);
+                for (i, name) in self.place_list().iter().filter(|n| !n.empty()).enumerate() {
+                    let y = 39 + i as u16 * 20;
+                    if i == self.place_selected { c.fill(11, y, 320, 20, SELECT); }
+                    c.text(17, y + 2, if i == self.place_selected { WHITE } else { BLACK }, name.bytes());
+                }
+                if self.place_list().iter().all(|n| n.empty()) { c.text(17, 45, MUTED, b"No entries yet"); }
+                c.button(8, 212, 76, b"Open"); c.button(90, 212, 76, b"Remove");
+                c.button(172, 212, 154, b"Bookmark folder"); c.button(8, 245, 76, b"Back");
+            }
         }
         c.text(10, 294, RED, self.status);
         c.present();
@@ -714,6 +810,7 @@ impl Files {
                 0 => self.go(Location::Root), 1 => self.go(Location::Data), 2 => self.go(Location::Trash),
                 3 => { self.hidden = !self.hidden; self.refresh(); }, _ => {}
             },
+            Mode::List if (270..295).contains(&y) && x >= 245 => self.show_places(false),
             Mode::List if (276..293).contains(&y) => self.breadcrumb(x),
             Mode::Menu => {
                 if (95..330).contains(&x) && y >= self.menu_y + 2 {
@@ -745,6 +842,15 @@ impl Files {
             }
             Mode::Delete if (62..87).contains(&y) => { if x < 100 { self.confirm_delete(); } else { self.mode = Mode::List; } }
             Mode::Recover if (44..69).contains(&y) => { if x < 110 { self.restore_recovery(); } else { self.key(b'd'); } }
+            Mode::Places if (5..30).contains(&y) => { self.key(if x < 111 { b'1' } else { b'2' }); }
+            Mode::Places if (39..199).contains(&y) => {
+                let i = usize::from((y - 39) / 20);
+                if self.place_list().get(i).is_some_and(|n| !n.empty()) { self.place_selected = i; }
+            }
+            Mode::Places if (212..237).contains(&y) => {
+                if x < 86 { self.open_place(); } else if x < 168 { self.remove_place(); } else { self.bookmark_folder(); }
+            }
+            Mode::Places if (245..270).contains(&y) && x < 86 => self.key(27),
             _ => {}
         }
     }
@@ -752,6 +858,7 @@ impl Files {
 
 fn main(_: Args) -> u8 {
     let mut files = Files::new();
+    files.load_places();
     files.refresh();
     let mut recovery = [0; 4096];
     if user::read(b"data/zi-recovery", &mut recovery).is_ok() { files.mode = Mode::Recover; }

@@ -45,6 +45,12 @@ The keyboard also supports N for a file, F for a folder, R for rename, B for a
 bulk prefix rename, Z for ZIP creation, T for Trash, U for undo, and H for
 system-file visibility. Space marks files for a batch operation.
 
+Open Places below the file list to browse recent files and bookmarked folders.
+V opens recent files, K opens bookmarks, and A bookmarks the current data
+folder. Select an entry and press Enter to open it. Press D to remove it from
+the list. Places stores up to six recent files and four bookmarks in one data
+volume entry.
+
 Ctrl+C and Ctrl+X copy or cut selected files inside Files. Navigate to a
 destination and press Ctrl+V. The transfer dialog can pause or cancel between
 files. Completed changes remain available to undo. Dropping files onto a

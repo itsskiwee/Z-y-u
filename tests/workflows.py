@@ -73,14 +73,24 @@ def main():
             q.type_text("hellohellohello")
             q.key("ctrl", "s")
             wait_for(lambda: data(b"work/notes.txt") == b"hellohellohello", "nested file save")
+            q.key("a")
+            offset = 1 + 6 * 33
+            places = wait_for(lambda: (p if p and p[offset+1:offset+5] == b"work" else None)
+                              if (p := data(b"zi-places")) else None, "folder bookmark and recent file")
+            assert places[2:2+14] == b"work/notes.txt", places[:20]
+            assert places[offset+1:offset+1+4] == b"work", places[offset:offset+8]
+            q.key("ret")  # Open the bookmarked folder.
+            q.key("v")
+            q.key("ret")  # Open the recent file.
+            wait_for(lambda: screen_text(106, 63, "work/notes.txt"), "recent file opened")
+            q.key("esc")
             q.key("z")
             q.key("ret")
             packed = wait_for(lambda: data(b"work/notes.txt.zip"), "ZIP creation")
             with zipfile.ZipFile(io.BytesIO(packed)) as archive:
                 assert archive.read("notes.txt") == b"hellohellohello"
                 assert archive.getinfo("notes.txt").compress_type == zipfile.ZIP_DEFLATED
-            # The archive reuses the recovery file's earlier directory slot.
-            q.key("down")
+            # Places occupies the former recovery slot, so notes remains first.
             q.key("delete")
             q.key("ret")
             wait_for(lambda: data(b"work/notes.txt") is None, "move to Trash")

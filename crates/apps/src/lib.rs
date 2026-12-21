@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod file_store;
+pub mod places;
 pub mod archive;
 pub mod environment;
 pub mod fat32;
