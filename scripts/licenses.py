@@ -12,7 +12,8 @@ def main():
         ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT
     ))
     packages = sorted(
-        (p for p in metadata["packages"] if p["source"]),
+        (p for p in metadata["packages"] if p["source"] or
+         Path(p["manifest_path"]).parent == ROOT / "vendor/embedded-tls"),
         key=lambda p: (p["name"], p["version"]),
     )
     texts = {}

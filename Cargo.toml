@@ -7,6 +7,9 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
+[patch.crates-io]
+embedded-tls = { path = "vendor/embedded-tls" }
+
 [profile.dev]
 panic = "abort"
 

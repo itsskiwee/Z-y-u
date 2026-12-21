@@ -5,8 +5,16 @@ use alloc::vec::Vec;
 use aunivra_tiny_abi::user;
 #[cfg(all(test, not(target_arch = "x86")))]
 mod user {
-    pub fn random(_: &mut [u8]) -> Result<usize, i32> { Err(-1) }
-    pub fn epoch() -> u32 { 1_797_768_000 }
+    extern crate std;
+    pub fn random(out: &mut [u8]) -> Result<usize, i32> {
+        use rand_core::RngCore;
+        rand_core::OsRng.try_fill_bytes(out).map_err(|_| -1)?;
+        Ok(out.len())
+    }
+    pub fn epoch() -> u32 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_secs() as u32
+    }
 }
 use core::time::Duration;
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -200,7 +208,49 @@ static ALGORITHMS: &[&dyn SignatureVerificationAlgorithm] = &[
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
+
+    struct Socket(std::net::TcpStream);
+    #[derive(Debug)]
+    struct SocketError;
+    impl core::fmt::Display for SocketError {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { f.write_str("socket error") }
+    }
+    impl core::error::Error for SocketError {}
+    impl embedded_io::Error for SocketError {
+        fn kind(&self) -> embedded_io::ErrorKind { embedded_io::ErrorKind::Other }
+    }
+    impl embedded_io::ErrorType for Socket { type Error = SocketError; }
+    impl embedded_io::Read for Socket {
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, SocketError> {
+            std::io::Read::read(&mut self.0, buf).map_err(|_| SocketError)
+        }
+    }
+    impl embedded_io::Write for Socket {
+        fn write(&mut self, buf: &[u8]) -> Result<usize, SocketError> {
+            std::io::Write::write(&mut self.0, buf).map_err(|_| SocketError)
+        }
+        fn flush(&mut self) -> Result<(), SocketError> {
+            std::io::Write::flush(&mut self.0).map_err(|_| SocketError)
+        }
+    }
+
+    #[test]
+    #[ignore = "requires public network access"]
+    fn live_tls_handshake() {
+        use embedded_tls::blocking::{TlsConfig, TlsConnection, TlsContext};
+        let host = "www.instagram.com";
+        let socket = std::net::TcpStream::connect((host, 443)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        socket.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        let mut read = [0; 16640];
+        let mut write = [0; 4096];
+        let mut tls = TlsConnection::<_, Aes128GcmSha256>::new(Socket(socket), &mut read, &mut write);
+        let config = TlsConfig::new().with_server_name(host);
+        let result = tls.open(TlsContext::new(&config, Provider::new(host)));
+        assert!(result.is_ok(), "{result:?}: {:?}", certificate_error());
+    }
 
     #[test]
     fn instagram_chain_is_valid_at_capture_time() {

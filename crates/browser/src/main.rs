@@ -95,13 +95,13 @@ impl Browser {
         self.link_focus = None;
         self.draw();
         match http::load(url) {
-            Ok((address, page)) => {
+            Ok((address, page, truncated)) => {
                 self.current = address;
                 self.len = self.current.len().min(self.address.len());
                 self.address[..self.len].copy_from_slice(&self.current.as_bytes()[..self.len]);
                 self.page = page;
                 self.first = 0;
-                self.status = b"HTTPS verified";
+                self.status = if truncated { b"HTTPS verified (partial)" } else { b"HTTPS verified" };
             }
             Err(message) => {
                 self.status = message;

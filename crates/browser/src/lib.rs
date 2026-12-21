@@ -1,6 +1,7 @@
 #![no_std]
 
 pub mod page;
+pub mod body;
 #[cfg(test)]
 #[allow(dead_code)]
 mod crypto;

@@ -8,7 +8,6 @@ use alloc::{
 };
 use embedded_tls::blocking::{Aes128GcmSha256, TlsConfig, TlsConnection, TlsContext, TlsError};
 
-const LIMIT: usize = 128 * 1024;
 type Result<T> = core::result::Result<T, &'static [u8]>;
 
 struct Url<'a> {
@@ -99,50 +98,9 @@ fn header_end(bytes: &[u8]) -> Option<usize> {
         .position(|w| w == b"\r\n\r\n")
         .map(|i| i + 4)
 }
-fn chunks(bytes: &[u8], decode: bool) -> Result<Option<Vec<u8>>> {
-    let mut pos = 0;
-    let mut out = Vec::new();
-    loop {
-        let Some(end) = bytes[pos..].windows(2).position(|s| s == b"\r\n") else {
-            return Ok(None);
-        };
-        let size = &bytes[pos..pos + end];
-        let size = size.split(|&b| b == b';').next().unwrap_or(&[]);
-        let size = core::str::from_utf8(size)
-            .ok()
-            .and_then(|s| usize::from_str_radix(s.trim(), 16).ok())
-            .ok_or(&b"Invalid chunked response"[..])?;
-        if size > LIMIT {
-            return Err(b"Page exceeds size limit");
-        }
-        pos += end + 2;
-        if size == 0 {
-            if bytes.get(pos..pos + 2) == Some(b"\r\n")
-                || bytes[pos..].windows(4).any(|w| w == b"\r\n\r\n")
-            {
-                return Ok(Some(out));
-            }
-            return Ok(None);
-        }
-        let Some(end) = pos.checked_add(size) else {
-            return Err(b"Invalid chunk size");
-        };
-        if end + 2 > bytes.len() {
-            return Ok(None);
-        }
-        if &bytes[end..end + 2] != b"\r\n" {
-            return Err(b"Invalid chunked response");
-        }
-        if decode {
-            out.extend_from_slice(&bytes[pos..end]);
-        }
-        pos = end + 2;
-    }
-}
-
 enum Response {
     Redirect(String),
-    Body(Vec<u8>, bool),
+    Body(Vec<u8>, bool, bool),
 }
 fn request(address: &str) -> Result<Response> {
     let url = parse(address)?;
@@ -152,9 +110,7 @@ fn request(address: &str) -> Result<Response> {
     let mut write_buf = vec![0; 4096];
     let mut tls =
         TlsConnection::<_, Aes128GcmSha256>::new(network.stream(), &mut read_buf, &mut write_buf);
-    let config = TlsConfig::new()
-        .with_server_name(url.host)
-        .enable_rsa_signatures();
+    let config = TlsConfig::new().with_server_name(url.host);
     tls.open(TlsContext::new(&config, Provider::new(url.host)))
         .map_err(|e| match e {
             TlsError::InvalidCertificate => {
@@ -184,104 +140,73 @@ fn request(address: &str) -> Result<Response> {
         sent += n;
     }
     tls.flush().map_err(|_| &b"TLS write failed"[..])?;
-    let mut response = Vec::new();
-    let mut header = None;
+    let mut headers = Vec::new();
+    let mut scratch = [0; 2048];
+    let end = loop {
+        let n = tls.read(&mut scratch).map_err(|_| &b"TLS response interrupted"[..])?;
+        if n == 0 { return Err(b"Incomplete HTTP response"); }
+        headers.extend_from_slice(&scratch[..n]);
+        if let Some(end) = header_end(&headers) {
+            if end > 16384 { return Err(b"HTTP headers too large"); }
+            break end;
+        }
+        if headers.len() > 16384 { return Err(b"HTTP headers too large"); }
+    };
+    let text = core::str::from_utf8(&headers[..end])
+        .map_err(|_| &b"Invalid HTTP headers"[..])?;
+    let mut lines = text.split("\r\n");
+    let status = lines.next().and_then(|s| s.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok()).ok_or(&b"Invalid HTTP status"[..])?;
+    let mut location = None;
     let mut length = None;
     let mut chunked = false;
     let mut html = true;
-    let mut scratch = [0; 2048];
-    loop {
-        let n = match tls.read(&mut scratch) {
-            Ok(n) => n,
-            Err(TlsError::ConnectionClosed) if header.is_some() && length.is_none() && !chunked => {
-                break;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("location") { location = Some(value); }
+            if name.eq_ignore_ascii_case("content-length") {
+                let n = value.parse::<usize>().map_err(|_| &b"Invalid content length"[..])?;
+                if length.is_some_and(|old| old != n) { return Err(b"Ambiguous HTTP response"); }
+                length = Some(n);
             }
-            Err(_) => return Err(b"TLS response interrupted"),
-        };
-        if n == 0 {
-            if header.is_some() && length.is_none() && !chunked {
-                break;
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                if !value.eq_ignore_ascii_case("chunked") { return Err(b"Unsupported transfer encoding"); }
+                chunked = true;
             }
-            return Err(b"Incomplete HTTP response");
-        }
-        if response.len() + n > LIMIT {
-            return Err(b"Page exceeds 128 KiB");
-        }
-        response.extend_from_slice(&scratch[..n]);
-        if header.is_none() {
-            if let Some(end) = header_end(&response) {
-                let headers = core::str::from_utf8(&response[..end])
-                    .map_err(|_| &b"Invalid HTTP headers"[..])?;
-                let mut lines = headers.split("\r\n");
-                let status = lines
-                    .next()
-                    .and_then(|s| s.split_whitespace().nth(1))
-                    .and_then(|s| s.parse::<u16>().ok())
-                    .ok_or(&b"Invalid HTTP status"[..])?;
-                let mut location = None;
-                for line in lines {
-                    if let Some((name, value)) = line.split_once(':') {
-                        let value = value.trim();
-                        if name.eq_ignore_ascii_case("location") {
-                            location = Some(value);
-                        }
-                        if name.eq_ignore_ascii_case("content-length") {
-                            length = Some(
-                                value
-                                    .parse::<usize>()
-                                    .map_err(|_| &b"Invalid content length"[..])?,
-                            );
-                        }
-                        if name.eq_ignore_ascii_case("transfer-encoding") {
-                            chunked = value.eq_ignore_ascii_case("chunked");
-                        }
-                        if name.eq_ignore_ascii_case("content-encoding")
-                            && !value.eq_ignore_ascii_case("identity")
-                        {
-                            return Err(b"Unsupported content encoding");
-                        }
-                        if name.eq_ignore_ascii_case("content-type") {
-                            html = value.to_ascii_lowercase().starts_with("text/html");
-                            if !html && !value.to_ascii_lowercase().starts_with("text/plain") {
-                                return Err(b"Only HTML and plain text are displayed");
-                            }
-                        }
-                    }
-                }
-                if (300..400).contains(&status) {
-                    return Ok(Response::Redirect(redirect(
-                        address,
-                        location.ok_or(&b"Redirect has no location"[..])?,
-                    )?));
-                }
-                if !(200..300).contains(&status) {
-                    return Err(b"Server returned an HTTP error");
-                }
-                if length.is_some_and(|n| n > LIMIT - end) {
-                    return Err(b"Page exceeds 128 KiB");
-                }
-                header = Some(end);
-            } else if response.len() > 16384 {
-                return Err(b"HTTP headers too large");
+            if name.eq_ignore_ascii_case("content-encoding") && !value.eq_ignore_ascii_case("identity") {
+                return Err(b"Unsupported content encoding");
             }
-        }
-        if let Some(end) = header {
-            let body = &response[end..];
-            if chunked {
-                if chunks(body, false)?.is_some() {
-                    return Ok(Response::Body(chunks(body, true)?.unwrap(), html));
-                }
-            } else if let Some(length) = length {
-                if body.len() >= length {
-                    return Ok(Response::Body(body[..length].to_vec(), html));
+            if name.eq_ignore_ascii_case("content-type") {
+                html = value.to_ascii_lowercase().starts_with("text/html");
+                if !html && !value.to_ascii_lowercase().starts_with("text/plain") {
+                    return Err(b"Only HTML and plain text are displayed");
                 }
             }
         }
     }
-    Ok(Response::Body(response[header.unwrap()..].to_vec(), html))
+    if (300..400).contains(&status) {
+        return Ok(Response::Redirect(redirect(address,
+            location.ok_or(&b"Redirect has no location"[..])?)?));
+    }
+    if !(200..300).contains(&status) { return Err(b"Server returned an HTTP error"); }
+    let mut body = zi_browser::body::Body::new(html, length, chunked)?;
+    let mut done = body.push(&headers[end..])?;
+    drop(headers);
+    while !done {
+        let n = match tls.read(&mut scratch) {
+            Ok(n) => n,
+            Err(TlsError::ConnectionClosed) => 0,
+            Err(_) => return Err(b"TLS response interrupted"),
+        };
+        if n == 0 { break; }
+        done = body.push(&scratch[..n])?;
+    }
+    let (bytes, truncated) = body.finish()?;
+    Ok(Response::Body(bytes, html, truncated))
 }
 
-pub fn load(address: &str) -> Result<(String, Page)> {
+pub fn load(address: &str) -> Result<(String, Page, bool)> {
     let address = address.trim();
     if address.is_empty() {
         return Err(b"Enter a website address");
@@ -296,7 +221,7 @@ pub fn load(address: &str) -> Result<(String, Page)> {
     for _ in 0..6 {
         match request(&url)? {
             Response::Redirect(next) => url = next,
-            Response::Body(body, html) => return Ok((url, Page::plain(&body, html))),
+            Response::Body(body, html, truncated) => return Ok((url, Page::plain(&body, html), truncated)),
         }
     }
     Err(b"Too many redirects")
