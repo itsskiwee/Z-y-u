@@ -53,7 +53,7 @@ This checklist records the requested features for the current build. **Implement
 | --- | --- | --- | --- |
 | Virtual filesystem (VFS) | P0 | Partial | Bounded boot and data namespaces. General mounts remain open. |
 | File creation, reading, writing and deletion | P0 | Implemented | Writable data volume supports 12 shared entries and 4 KiB per file. |
-| Directory management | P0 | Partial | Nested data directories, 32-byte paths and empty-folder removal. |
+| Directory management | P0 | Partial | Shell and Files support nested data directories, 32-byte paths and empty-folder removal. |
 | FAT32 support | P0 | Partial | Read-only 8.3 names in userspace through /esp. Kernel writes and long names remain open. |
 | Persistent storage | P0 | Implemented | Separate IDE data image. |
 | File permissions | P0 | Missing | No ownership or permission enforcement. |
@@ -135,7 +135,7 @@ This checklist records the requested features for the current build. **Implement
 | Window manager | P1 | Implemented | Move, resize, tile and switch workspaces. |
 | Desktop environment | P1 | Implemented | Userspace desktop and taskbar. |
 | Application launcher | P1 | Implemented | Start menu and keyboard search. |
-| File manager | P1 | Partial | Tabs, folders, copy and move, Trash, undo, drafts, bookmarks, recent files and bounded ZIPs. |
+| File manager | P1 | Partial | Tabs, folders, recent files, bookmarks, storage analysis, copy and move, Trash, undo, drafts and bounded ZIPs. |
 | Graphical terminal | P1 | Partial | Shell runs in a desktop window. |
 | System settings | P1 | Partial | Desktop and accessibility preferences. |
 | Font rendering | P1 | Partial | Bitmap font. |

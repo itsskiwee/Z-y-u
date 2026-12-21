@@ -7,7 +7,7 @@ use zi_ui::*;
 #[derive(Clone, Copy, PartialEq)]
 enum Location { Root, Data, Trash }
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { List, New, NewDir, Rename, Bulk, ZipName, Archive, Transfer, Edit, View, Menu, Delete, Recover, Places }
+enum Mode { List, New, NewDir, Rename, Bulk, ZipName, Archive, Transfer, Edit, View, Menu, Delete, Recover, Places, Storage }
 #[derive(Clone, Copy)]
 enum Undo { None, Rename(Name, Name), RenameDir(Name, Name), Restore(usize), Trash(Name), Created(Name) }
 
@@ -15,6 +15,10 @@ enum Undo { None, Rename(Name, Name), RenameDir(Name, Name), Restore(usize), Tra
 struct Transfer {
     source: [Name; 12], destination: [Name; 12], total: usize, done: usize, cut: bool, paused: bool,
 }
+
+#[derive(Clone, Copy)]
+struct Usage { name: Name, size: usize, directory: bool }
+impl Usage { const EMPTY: Self = Self { name: Name::EMPTY, size: 0, directory: false }; }
 
 struct Files {
     tabs: [Location; 4], dirs: [Name; 4], tab: usize, tab_count: usize,
@@ -26,6 +30,7 @@ struct Files {
     archive_count: usize, archive_selected: usize, archive_first: usize,
     copied: [Name; 12], copied_len: usize, cut: bool, transfer: Option<Transfer>,
     places: Places, places_ready: bool, bookmarks: bool, place_selected: usize,
+    usage: [Usage; 12], usage_len: usize, usage_first: usize,
 }
 
 impl Files {
@@ -37,7 +42,8 @@ impl Files {
             undo: [Undo::None; 12], undo_len: 0, status: b"",
             archive_count: 0, archive_selected: 0, archive_first: 0,
             copied: [Name::EMPTY; 12], copied_len: 0, cut: false, transfer: None,
-            places: Places::new(), places_ready: true, bookmarks: false, place_selected: 0 }
+            places: Places::new(), places_ready: true, bookmarks: false, place_selected: 0,
+            usage: [Usage::EMPTY; 12], usage_len: 0, usage_first: 0 }
     }
     fn load_places(&mut self) {
         let mut bytes = [0; places::BYTES];
@@ -98,6 +104,38 @@ impl Files {
             if let Some(i) = selected { self.selected = i; self.first = i.saturating_sub(7); self.open(); }
             else { self.mode = Mode::Places; self.status = b"This file is unavailable"; }
         }
+    }
+    fn show_storage(&mut self) {
+        self.usage = [Usage::EMPTY; 12]; self.usage_len = 0; self.usage_first = 0;
+        self.status = b"";
+        let mut dirs = [Name::EMPTY; 13]; let mut next = 0; let mut count = 1;
+        let mut list = [0; 1024]; let mut data = [0; 4096];
+        while next < count {
+            let dir = dirs[next]; next += 1;
+            let (path, n) = if dir.empty() {
+                let mut path = [0; 37]; path[..4].copy_from_slice(b"data"); (path, 4)
+            } else { dir.path() };
+            let Ok(n) = user::list(&path[..n], &mut list) else { self.status = b"Some folders could not be read"; continue; };
+            for raw in list[..n].split(|&b| b == b'\n').filter(|n| !n.is_empty()) {
+                if self.usage_len == self.usage.len() { break; }
+                let directory = raw.ends_with(b"/");
+                let leaf = raw.strip_suffix(b"/").unwrap_or(raw);
+                let Some(name) = dir.join(leaf) else { continue; };
+                let size = if directory {
+                    if count < dirs.len() { dirs[count] = name; count += 1; }
+                    0
+                } else {
+                    let (path, n) = name.path();
+                    match user::read(&path[..n], &mut data) {
+                        Ok(size) => size,
+                        Err(_) => { self.status = b"Some files could not be read"; 0 }
+                    }
+                };
+                self.usage[self.usage_len] = Usage { name, size, directory }; self.usage_len += 1;
+            }
+        }
+        self.usage[..self.usage_len].sort_unstable_by(|a, b| b.size.cmp(&a.size));
+        self.mode = Mode::Storage;
     }
     fn location(&self) -> Location { self.tabs[self.tab] }
     fn label(loc: Location) -> &'static [u8] {
@@ -509,6 +547,7 @@ impl Files {
                 b'v' | b'V' => self.show_places(false),
                 b'k' | b'K' => self.show_places(true),
                 b'a' | b'A' => { self.show_places(true); self.bookmark_folder(); }
+                b'i' | b'I' => self.show_storage(),
                 b' ' if self.location() == Location::Data && self.selected < 16 => self.marked ^= 1 << self.selected,
                 shortcut::SELECT_ALL if self.location() == Location::Data => self.marked = (1u16 << self.names().count().min(12)) - 1,
                 shortcut::COPY => self.copy_selection(false),
@@ -592,6 +631,13 @@ impl Files {
                 b'\n' => self.open_place(),
                 b'a' | b'A' => self.bookmark_folder(),
                 b'd' | b'D' => self.remove_place(),
+                b'i' | b'I' => self.show_storage(),
+                _ => {}
+            },
+            Mode::Storage => match key {
+                27 => { self.mode = Mode::List; self.status = b""; }
+                0x80 if self.usage_first > 0 => self.usage_first -= 1,
+                0x81 if self.usage_first + 8 < self.usage_len => self.usage_first += 1,
                 _ => {}
             },
         }
@@ -748,6 +794,28 @@ impl Files {
                 if self.place_list().iter().all(|n| n.empty()) { c.text(17, 45, MUTED, b"No entries yet"); }
                 c.button(8, 212, 76, b"Open"); c.button(90, 212, 76, b"Remove");
                 c.button(172, 212, 154, b"Bookmark folder"); c.button(8, 245, 76, b"Back");
+                c.button(90, 245, 94, b"Storage");
+            }
+            Mode::Storage => {
+                c.text(10, 5, BLACK, b"Data storage");
+                let mut a = [0; 10]; let mut b = [0; 10]; let mut d = [0; 10];
+                let slots = decimal(self.usage_len as u32, &mut a);
+                let bytes = decimal(self.usage[..self.usage_len].iter().map(|u| u.size as u32).sum(), &mut b);
+                c.text(10, 24, MUTED, slots); c.text(10 + slots.len() as u16 * 8, 24, MUTED, b"/12 slots, ");
+                let x = 10 + (slots.len() as u16 + 11) * 8;
+                c.text(x, 24, MUTED, bytes); c.text(x + bytes.len() as u16 * 8, 24, MUTED, b" bytes used");
+                c.bevel(8, 44, 326, 168, true);
+                for (i, item) in self.usage[..self.usage_len].iter().enumerate().skip(self.usage_first).take(8) {
+                    let y = 47 + (i - self.usage_first) as u16 * 20;
+                    let name = item.name.bytes();
+                    c.text(17, y, BLACK, &name[..name.len().min(27)]);
+                    if item.directory { c.text(248, y, MUTED, b"Folder"); }
+                    else {
+                        let size = decimal(item.size as u32, &mut d);
+                        c.text(248, y, MUTED, size);
+                    }
+                }
+                c.button(8, 220, 76, b"Back");
             }
         }
         c.text(10, 294, RED, self.status);
@@ -851,6 +919,8 @@ impl Files {
                 if x < 86 { self.open_place(); } else if x < 168 { self.remove_place(); } else { self.bookmark_folder(); }
             }
             Mode::Places if (245..270).contains(&y) && x < 86 => self.key(27),
+            Mode::Places if (245..270).contains(&y) && (90..184).contains(&x) => self.show_storage(),
+            Mode::Storage if (220..245).contains(&y) && x < 86 => self.key(27),
             _ => {}
         }
     }

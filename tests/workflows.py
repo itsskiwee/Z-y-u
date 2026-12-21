@@ -75,14 +75,18 @@ def main():
             wait_for(lambda: data(b"work/notes.txt") == b"hellohellohello", "nested file save")
             q.key("a")
             offset = 1 + 6 * 33
-            places = wait_for(lambda: (p if p and p[offset+1:offset+5] == b"work" else None)
-                              if (p := data(b"zi-places")) else None, "folder bookmark and recent file")
+            def saved_places():
+                index = data(b"zi-places")
+                return index if index and index[offset+1:offset+5] == b"work" else None
+            places = wait_for(saved_places, "folder bookmark and recent file")
             assert places[2:2+14] == b"work/notes.txt", places[:20]
-            assert places[offset+1:offset+1+4] == b"work", places[offset:offset+8]
             q.key("ret")  # Open the bookmarked folder.
             q.key("v")
             q.key("ret")  # Open the recent file.
             wait_for(lambda: screen_text(106, 63, "work/notes.txt"), "recent file opened")
+            q.key("esc")
+            q.key("i")
+            wait_for(lambda: screen_text(106, 64, "Data storage"), "storage analyzer")
             q.key("esc")
             q.key("z")
             q.key("ret")
@@ -90,7 +94,7 @@ def main():
             with zipfile.ZipFile(io.BytesIO(packed)) as archive:
                 assert archive.read("notes.txt") == b"hellohellohello"
                 assert archive.getinfo("notes.txt").compress_type == zipfile.ZIP_DEFLATED
-            # Places occupies the former recovery slot, so notes remains first.
+            # The recent-files index occupies the former recovery slot.
             q.key("delete")
             q.key("ret")
             wait_for(lambda: data(b"work/notes.txt") is None, "move to Trash")
@@ -155,7 +159,7 @@ def main():
             wait_for(lambda: (data(b"prefs") or b"\0" * 8)[5] == 1, "resource indicator setting")
             wait_for(lambda: re.fullmatch(r"C\d{1,3}% R\d{1,3}%", read_text(q.screen(p / "screen.ppm"), 440, 456, 13)),
                      "CPU and RAM indicator", 10)
-            print("Folders, ZIP, Trash, terminal tabs, task closing and resource settings passed")
+            print("Folders, places, storage, ZIP, Trash, terminal tabs, tasks and resources passed")
         finally:
             proc.terminate()
             proc.wait(timeout=5)

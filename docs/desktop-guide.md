@@ -45,11 +45,12 @@ The keyboard also supports N for a file, F for a folder, R for rename, B for a
 bulk prefix rename, Z for ZIP creation, T for Trash, U for undo, and H for
 system-file visibility. Space marks files for a batch operation.
 
-Open Places below the file list to browse recent files and bookmarked folders.
-V opens recent files, K opens bookmarks, and A bookmarks the current data
-folder. Select an entry and press Enter to open it. Press D to remove it from
-the list. Places stores up to six recent files and four bookmarks in one data
-volume entry.
+Open Places from the bottom of Files or press V for recent files and K for
+bookmarks. Press A in a data folder to bookmark it. In Places, press D to
+remove the selected entry. Bookmarks and recent files share one data slot and
+are limited to four folders and six files. Press I to inspect storage by file
+size, including system files and folders. The analyzer also shows occupied
+slots and logical bytes.
 
 Ctrl+C and Ctrl+X copy or cut selected files inside Files. Navigate to a
 destination and press Ctrl+V. The transfer dialog can pause or cancel between
@@ -86,9 +87,11 @@ The QEMU target has VGA graphics, PS/2 input, IDE storage, and an RTC. Wi-Fi,
 Bluetooth, audio and per-application volume, display brightness, battery
 telemetry, power profiles, camera and microphone indicators, and hardware
 permission controls need additional drivers and system interfaces. General
-PDF viewing, adjustable display scaling, update rollback, session restoration,
-and background-service management remain open. Physical hardware is
-unverified.
+PDF viewing, adjustable display scaling, automatic time synchronization, update
+rollback, session restoration, and background-service management remain open.
+Focus mode, portable settings, per-application resource limits, a network
+monitor, and automatic temporary-file cleanup are also unavailable. Physical
+hardware is unverified.
 
 ## Verification
 
