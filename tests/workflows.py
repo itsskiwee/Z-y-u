@@ -88,6 +88,15 @@ def main():
             q.key("i")
             wait_for(lambda: screen_text(106, 64, "Data storage"), "storage analyzer")
             q.key("esc")
+            q.key("e")  # Open a terminal in the current folder.
+            wait_for(lambda: screen_text(196, 129, "Shell"), "terminal from Files", 8)
+            q.type_text("echo here > here")
+            q.key("ret")
+            wait_for(lambda: data(b"work/here") == b"here\n", "terminal working directory")
+            q.type_text("rm here")
+            q.key("ret")
+            wait_for(lambda: data(b"work/here") is None, "remove terminal test file")
+            q.key("f1")
             q.key("z")
             q.key("ret")
             packed = wait_for(lambda: data(b"work/notes.txt.zip"), "ZIP creation")
@@ -159,6 +168,10 @@ def main():
             wait_for(lambda: (data(b"prefs") or b"\0" * 8)[5] == 1, "resource indicator setting")
             wait_for(lambda: re.fullmatch(r"C\d{1,3}% R\d{1,3}%", read_text(q.screen(p / "screen.ppm"), 440, 456, 13)),
                      "CPU and RAM indicator", 10)
+            q.key("f1")
+            q.key("e")
+            wait_for(lambda: screen_text(416, 159, "Tab 3"), "terminal opens another tab")
+            wait_for(lambda: screen_text(206, 407, "/data/work$"), "new tab working directory")
             print("Folders, places, storage, ZIP, Trash, terminal tabs, tasks and resources passed")
         finally:
             proc.terminate()

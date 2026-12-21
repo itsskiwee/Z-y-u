@@ -46,7 +46,7 @@ struct Window {
     frame_len: usize,
     incoming: [u8; FRAME_SIZE],
     received: usize,
-    keys: [u8; 32],
+    keys: [u8; 64],
     key_len: usize,
 }
 
@@ -61,7 +61,7 @@ impl Window {
             frame_len: 0,
             incoming: [0; FRAME_SIZE],
             received: 0,
-            keys: [0; 32],
+            keys: [0; 64],
             key_len: 0,
         }
     }
@@ -72,7 +72,8 @@ impl Window {
         }
     }
     fn poll(&mut self, clipboard: &mut [u8; 1024], clip_len: &mut usize, image: &mut Option<([u8; 37], usize)>,
-        close_request: &mut Option<(u32, [u8; 16])>, history: &mut ClipboardHistory) -> bool {
+        close_request: &mut Option<(u32, [u8; 16])>, terminal: &mut Option<([u8; 38], usize)>,
+        allow_terminal: bool, history: &mut ClipboardHistory) -> bool {
         if self.key_len != 0 && user::send(self.id, self.keys[0]).is_ok() {
             self.keys.copy_within(1..self.key_len, 0);
             self.key_len -= 1;
@@ -94,6 +95,14 @@ impl Window {
             if !(2..=FRAME_SIZE).contains(&len) || self.received > len {
                 self.received = 0;
             } else if self.received == len {
+                if len >= 4 && len <= 41 && self.incoming[2] == 0xf9 {
+                    if allow_terminal {
+                        let mut path = [0; 38];
+                        path[..len - 3].copy_from_slice(&self.incoming[3..len]);
+                        *terminal = Some((path, len - 3));
+                    }
+                    self.received = 0; return false;
+                }
                 if len == 23 && self.incoming[2] == 0xfa {
                     let id = u32::from_le_bytes(self.incoming[3..7].try_into().unwrap());
                     let mut name = [0; 16]; name.copy_from_slice(&self.incoming[7..23]);
@@ -169,6 +178,7 @@ struct Desktop {
     hide_cursor: bool,
     image_request: Option<([u8; 37], usize)>,
     close_request: Option<(u32, [u8; 16])>,
+    terminal_request: Option<([u8; 38], usize)>,
     cpu_percent: u8,
     ram_percent: u8,
     image: Option<zi_desktop::png::Image>,
@@ -211,6 +221,7 @@ static mut STATE: Desktop = Desktop {
     hide_cursor: false,
     image_request: None,
     close_request: None,
+    terminal_request: None,
     cpu_percent: 0,
     ram_percent: 0,
     image: None,

@@ -51,6 +51,8 @@ remove the selected entry. Bookmarks and recent files share one data slot and
 are limited to four folders and six files. Press I to inspect storage by file
 size, including system files and folders. The analyzer also shows occupied
 slots and logical bytes.
+Press E or click Terminal to open a shell in the current folder. If a shell is
+already open, Files opens a new tab when space is available.
 
 Ctrl+C and Ctrl+X copy or cut selected files inside Files. Navigate to a
 destination and press Ctrl+V. The transfer dialog can pause or cancel between

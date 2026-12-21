@@ -172,6 +172,19 @@ impl Shell {
             _ => self.path(name.strip_suffix(b"/").unwrap_or(name), dst),
         }
     }
+    fn change_directory(&mut self, target: &[u8]) -> Result<(), &'static [u8]> {
+        let mut path = [0; 37];
+        let n = self.directory(target, &mut path).ok_or(b"Invalid directory" as &[u8])?;
+        user::list(&path[..n], &mut [0; 1024]).map_err(|_| b"Directory not found" as &[u8])?;
+        self.data = path[..n] != *b"/";
+        self.cwd_len = if self.data && n > 5 { n - 5 } else { 0 };
+        if self.cwd_len != 0 { self.cwd[..self.cwd_len].copy_from_slice(&path[5..n]); }
+        let mut pwd = [0; 38]; pwd[0] = b'/';
+        if path[..n] != *b"/" { pwd[1..n+1].copy_from_slice(&path[..n]); }
+        let len = if path[..n] == *b"/" { 1 } else { n + 1 };
+        let _ = self.env.set(b"PWD", &pwd[..len]);
+        Ok(())
+    }
     #[inline(never)]
     fn run(&mut self, command: &[u8], input: &[u8]) -> Result<Output, &'static [u8]> {
         let mut parts = command.split(|b| b.is_ascii_whitespace()).filter(|p| !p.is_empty());
@@ -208,17 +221,8 @@ impl Shell {
                     let _ = out.add(b"\n");
                 }
                 b"cd" => {
-                    let mut path = [0; 37];
                     let target = if arg.is_empty() { b"/data".as_slice() } else if arg == b"/.." { b"/" } else { arg };
-                    let n = self.directory(target, &mut path).ok_or(b"Invalid directory".as_slice())?;
-                    user::list(&path[..n], &mut [0; 1024]).map_err(|_| b"Directory not found".as_slice())?;
-                    self.data = path[..n] != *b"/";
-                    self.cwd_len = if self.data && n > 5 { n - 5 } else { 0 };
-                    if self.cwd_len != 0 { self.cwd[..self.cwd_len].copy_from_slice(&path[5..n]); }
-                    let mut pwd = [0; 38]; pwd[0] = b'/';
-                    if path[..n] != *b"/" { pwd[1..n+1].copy_from_slice(&path[..n]); }
-                    let len = if path[..n] == *b"/" { 1 } else { n + 1 };
-                    let _ = self.env.set(b"PWD", &pwd[..len]);
+                    self.change_directory(target)?;
                 }
                 b"env" => {
                     if !arg.is_empty() { return Err(b"Usage: env"); }
@@ -547,21 +551,42 @@ impl Shell {
             }
             c.present(); return;
         }
-        c.text(10, 258, BLACK, if self.data { b"/data$" } else { b"/$" });
-        let start = self.cursor.saturating_sub(42);
-        let end = (start + 42).min(self.len);
-        if self.selected { c.fill(64, 256, 340, 20, SELECT); }
+        let mut buffer = [0; 39];
+        let prompt = self.prompt(&mut buffer, 26);
+        c.text(10, 258, BLACK, prompt);
+        let x = 18 + prompt.len() as u16 * 8;
+        let width = (424 - usize::from(x)).saturating_sub(8) / 8;
+        let start = self.cursor.saturating_sub(width.saturating_sub(1));
+        let end = (start + width).min(self.len);
+        if self.selected { c.fill(x, 256, (width * 8) as u16, 20, SELECT); }
         let input = &self.input[start..end];
-        if self.selected { c.text(66, 258, WHITE, input); }
+        if self.selected { c.text(x, 258, WHITE, input); }
         else {
             let word = input.iter().position(u8::is_ascii_whitespace).unwrap_or(input.len());
             let known = COMMANDS.iter().any(|&cmd| cmd == &input[..word]);
-            c.text(66, 258, if known { GREEN } else { BLACK }, &input[..word]);
-            c.text(66 + word as u16 * 8, 258, BLACK, &input[word..]);
+            c.text(x, 258, if known { GREEN } else { BLACK }, &input[..word]);
+            c.text(x + word as u16 * 8, 258, BLACK, &input[word..]);
         }
-        let x = 66 + (self.cursor - start) as u16 * 8;
-        c.fill(x, 274, 7, 2, BLACK);
+        let cursor_x = x + (self.cursor - start) as u16 * 8;
+        c.fill(cursor_x, 274, 7, 2, BLACK);
         c.present();
+    }
+
+    fn prompt<'a>(&self, out: &'a mut [u8; 39], max: usize) -> &'a [u8] {
+        let mut n;
+        if self.data {
+            out[..5].copy_from_slice(b"/data"); n = 5;
+            if self.cwd_len != 0 {
+                out[n] = b'/'; n += 1;
+                out[n..n + self.cwd_len].copy_from_slice(&self.cwd[..self.cwd_len]); n += self.cwd_len;
+            }
+        } else { out[0] = b'/'; n = 1; }
+        out[n] = b'$'; n += 1;
+        if n > max {
+            let start = n - max + 1;
+            out.copy_within(start..n, 1); out[0] = b'~'; n = max;
+        }
+        &out[..n]
     }
     fn draw_pane(&self, c: &mut Canvas, x: u16, width: usize, active: bool) {
         c.bevel(x, 34, (width * 8 + 12) as u16, 214, true);
@@ -586,7 +611,8 @@ impl Shell {
                 index += 1;
             }
         }
-        let label: &[u8] = if self.searching { b"Search:" } else if self.data { b"/data$" } else { b"/$" };
+        let mut buffer = [0; 39];
+        let label: &[u8] = if self.searching { b"Search:" } else { self.prompt(&mut buffer, (line_width / 2).max(2)) };
         c.text(x + 6, 258, if active { TITLE } else { MUTED }, label);
         let input = if self.searching { &self.query[..self.query_len] } else { &self.input[..self.len] };
         let available = line_width.saturating_sub(label.len() + 1);
@@ -721,6 +747,23 @@ fn main(_: Args) -> u8 {
             c.present();
         }
         match event() {
+            Some(Event::Key(0xf8)) => {
+                let Some(new_tab) = user::key(true).ok().flatten() else { continue; };
+                let Some(length) = user::key(true).ok().flatten() else { continue; };
+                let len = usize::from(length.saturating_sub(1));
+                let mut path = [0; 38];
+                if len == 0 || len > path.len() { continue; }
+                for b in &mut path[..len] { *b = user::key(true).ok().flatten().unwrap_or(0); }
+                if new_tab == 2 && count < TABS {
+                    active = count; count += 1; split = None;
+                    let dark = shells[0].dark;
+                    shells[active] = Shell::new(); shells[active].dark = dark;
+                } else if new_tab == 2 && shells[active].len != 0 {
+                    shells[active].line(b"All terminal tabs are busy. Finish the current input first.");
+                    continue;
+                }
+                if let Err(message) = shells[active].change_directory(&path[..len]) { shells[active].line(message); }
+            }
             Some(Event::Key(14)) => {
                 split = None;
                 if count < shells.len() { active = count; count += 1; }

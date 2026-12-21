@@ -218,6 +218,17 @@ pub fn open_image(path: &[u8]) {
     let _ = aunivra_tiny_abi::user::write(&packet[..3 + n]);
 }
 
+/// Ask the desktop to open a terminal in an absolute directory.
+#[cfg(target_arch = "x86")]
+pub fn open_terminal(path: &[u8]) {
+    if path.is_empty() || path.len() > 38 { return; }
+    let mut packet = [0; 41];
+    packet[..2].copy_from_slice(&((path.len() + 3) as u16).to_le_bytes());
+    packet[2] = 0xf9;
+    packet[3..3 + path.len()].copy_from_slice(path);
+    let _ = aunivra_tiny_abi::user::write(&packet[..3 + path.len()]);
+}
+
 pub fn decimal(mut n: u32, out: &mut [u8; 10]) -> &[u8] {
     let mut i = 10;
     loop {

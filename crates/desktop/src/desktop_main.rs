@@ -17,7 +17,8 @@ fn main(_: Args) -> u8 {
         for i in 0..APP_COUNT {
             if d.windows[i].id == 0 { continue; }
             let first_frame = d.windows[i].frame_len == 0;
-            if d.windows[i].poll(&mut d.clipboard, &mut d.clip_len, &mut d.image_request, &mut d.close_request, &mut d.clip_history) {
+            if d.windows[i].poll(&mut d.clipboard, &mut d.clip_len, &mut d.image_request, &mut d.close_request,
+                &mut d.terminal_request, i == 0, &mut d.clip_history) {
                 active = true;
                 if i == 4 && first_frame {
                     let _ = user::write(b"ZIYOU: FREE_KIB ");
@@ -35,6 +36,15 @@ fn main(_: Args) -> u8 {
         }
         if let Some((path, len)) = d.image_request.take() {
             d.open_image(&path[..len]);
+            damage(&mut pending, SCREEN);
+        }
+        if let Some((path, len)) = d.terminal_request.take() {
+            let running = d.windows[6].id != 0;
+            d.open(6);
+            if d.windows[6].id != 0 && d.windows[6].key_len + len + 3 <= d.windows[6].keys.len() {
+                d.windows[6].enqueue(&[0xf8, if running { 2 } else { 1 }, (len + 1) as u8]);
+                d.windows[6].enqueue(&path[..len]);
+            } else if running { d.notify(b"Terminal request could not be queued"); }
             damage(&mut pending, SCREEN);
         }
         if let Some((id, name)) = d.close_request.take() {

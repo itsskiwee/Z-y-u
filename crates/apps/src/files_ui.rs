@@ -137,6 +137,20 @@ impl Files {
         self.usage[..self.usage_len].sort_unstable_by(|a, b| b.size.cmp(&a.size));
         self.mode = Mode::Storage;
     }
+    fn open_terminal(&self) {
+        match self.location() {
+            Location::Root => open_terminal(b"/"),
+            Location::Data => {
+                let dir = self.dirs[self.tab].bytes();
+                let mut path = [0; 38]; path[..5].copy_from_slice(b"/data");
+                let len = if dir.is_empty() { 5 } else {
+                    path[5] = b'/'; path[6..6 + dir.len()].copy_from_slice(dir); 6 + dir.len()
+                };
+                open_terminal(&path[..len]);
+            }
+            Location::Trash => {}
+        }
+    }
     fn location(&self) -> Location { self.tabs[self.tab] }
     fn label(loc: Location) -> &'static [u8] {
         match loc { Location::Root => b"Root", Location::Data => b"Data", Location::Trash => b"Trash" }
@@ -518,14 +532,15 @@ impl Files {
             (Location::Data, 5) => self.copy_selection(false),
             (Location::Data, 6) => self.copy_selection(true),
             (Location::Data, 7) => self.start_transfer(self.dirs[self.tab]),
+            (Location::Data, 8) | (Location::Root, 2) => self.open_terminal(),
             _ => {}
         }
     }
     fn menu_labels(&self) -> &'static [&'static [u8]] {
         match self.location() {
             Location::Data => &[b"Open", b"Rename", b"Copy path", b"Move to Trash", b"Compress to ZIP",
-                b"Copy files", b"Cut files", b"Paste files"],
-            Location::Root => &[b"Open", b"Copy path"],
+                b"Copy files", b"Cut files", b"Paste files", b"Open terminal here"],
+            Location::Root => &[b"Open", b"Copy path", b"Open terminal here"],
             Location::Trash => &[b"View", b"Restore", b"Delete permanently"],
         }
     }
@@ -548,6 +563,7 @@ impl Files {
                 b'k' | b'K' => self.show_places(true),
                 b'a' | b'A' => { self.show_places(true); self.bookmark_folder(); }
                 b'i' | b'I' => self.show_storage(),
+                b'e' | b'E' => self.open_terminal(),
                 b' ' if self.location() == Location::Data && self.selected < 16 => self.marked ^= 1 << self.selected,
                 shortcut::SELECT_ALL if self.location() == Location::Data => self.marked = (1u16 << self.names().count().min(12)) - 1,
                 shortcut::COPY => self.copy_selection(false),
@@ -595,7 +611,7 @@ impl Files {
             },
             Mode::Menu => match key {
                 27 => self.mode = Mode::List,
-                b'1'..=b'8' => self.menu_action((key - b'1') as usize),
+                b'1'..=b'9' => self.menu_action((key - b'1') as usize),
                 _ => {}
             },
             Mode::Archive => match key {
@@ -702,7 +718,8 @@ impl Files {
                         if dir.is_empty() { 5 } else { crumb[5] = b'/'; crumb[6..6+dir.len()].copy_from_slice(dir); 6+dir.len() }
                     }
                 };
-                c.text(10, 276, MUTED, &crumb[..n.min(28)]);
+                c.text(10, 276, MUTED, &crumb[..n.min(19)]);
+                if self.location() != Location::Trash { c.button(165, 270, 76, b"Terminal"); }
                 c.button(245, 270, 82, b"Places");
                 if self.mode == Mode::Menu {
                     let labels = self.menu_labels();
@@ -879,6 +896,7 @@ impl Files {
                 3 => { self.hidden = !self.hidden; self.refresh(); }, _ => {}
             },
             Mode::List if (270..295).contains(&y) && x >= 245 => self.show_places(false),
+            Mode::List if (270..295).contains(&y) && (165..241).contains(&x) => self.open_terminal(),
             Mode::List if (276..293).contains(&y) => self.breadcrumb(x),
             Mode::Menu => {
                 if (95..330).contains(&x) && y >= self.menu_y + 2 {
