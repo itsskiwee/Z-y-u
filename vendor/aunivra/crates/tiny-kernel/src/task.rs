@@ -399,6 +399,7 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
         }
         call::TICKS => Ok(timer::ticks() as usize),
         call::PAGES => space.resize(a),
+        call::PCI_INFO => crate::pci::info(a, b, space),
         call::FREE_PAGES => {
             let pool = unsafe { POOL };
             let free = (FIRST..pool.low.min(pool.end)).chain(HIGH..pool.end)
@@ -618,7 +619,7 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
             break;
         }
         let now = timer::ticks();
-        if now != sampled {
+        if now != sampled || c.input_pending() {
             sampled = now;
             // Drain complete keyboard and mouse packets on each timer tick.
             for _ in 0..32 {

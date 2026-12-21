@@ -33,6 +33,14 @@ fn present(frame: &[u8], bounds: (usize, usize, usize, usize)) {
     let (left, top, right, bottom) = bounds;
     let first = left / 8;
     let end = right.div_ceil(8);
+    // Start copying at the next vertical retrace when the adapter provides it.
+    // Bound both waits so a missing or emulated retrace signal cannot hang UI.
+    for _ in 0..65536 {
+        if unsafe { inb(0x3da) } & 8 == 0 { break; }
+    }
+    for _ in 0..65536 {
+        if unsafe { inb(0x3da) } & 8 != 0 { break; }
+    }
     for plane in 0..4 {
         unsafe {
             outb(0x3c4, 2);

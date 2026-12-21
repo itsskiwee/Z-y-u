@@ -1,54 +1,23 @@
 use aunivra_tiny_abi::{Draw, user};
 use zi_ui::*;
+pub use zi_desktop::workspace::Rect;
 
 pub const SCREEN: Rect = Rect::new(0, 0, 640, 480);
 pub const BAR: Rect = Rect::new(0, 450, 640, 30);
-const STRIDE: usize = 80;
-const PLANE: usize = STRIDE * 480;
+pub const STRIDE: usize = 80;
+pub const PLANE: usize = STRIDE * 480;
 pub const BUFFER_SIZE: usize = 8 * PLANE;
 static FONT: &[u8; 4096] = include_bytes!("font8x16.bin");
 
-#[derive(Clone, Copy)]
-pub struct Rect {
-    pub x: u16,
-    pub y: u16,
-    pub w: u16,
-    pub h: u16,
-}
-
-impl Rect {
-    pub const fn new(x: u16, y: u16, w: u16, h: u16) -> Self {
-        Self { x, y, w, h }
-    }
-    pub fn contains(self, x: u16, y: u16) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
-    }
-    pub fn intersection(self, b: Self) -> Option<Self> {
-        let x = self.x.max(b.x);
-        let y = self.y.max(b.y);
-        let r = (self.x as u32 + self.w as u32).min(b.x as u32 + b.w as u32);
-        let d = (self.y as u32 + self.h as u32).min(b.y as u32 + b.h as u32);
-        if r <= x as u32 || d <= y as u32 {
-            None
-        } else {
-            Some(Self::new(
-                x,
-                y,
-                (r - x as u32) as u16,
-                (d - y as u32) as u16,
-            ))
-        }
-    }
-}
-
 pub struct Renderer<'a> {
     pub clip: Rect,
+    pub minimal: bool,
     buffers: &'a mut [u8],
 }
 
 impl<'a> Renderer<'a> {
     pub fn new(clip: Rect, buffers: &'a mut [u8]) -> Self {
-        Self { clip, buffers }
+        Self { clip, buffers, minimal: false }
     }
     fn pixel_byte(&mut self, offset: usize, bits: u8, color: u8) {
         if offset >= PLANE || bits == 0 {
@@ -60,6 +29,27 @@ impl<'a> Renderer<'a> {
                 *p |= bits;
             } else {
                 *p &= !bits;
+            }
+        }
+    }
+
+    pub fn image(&mut self, dest: Rect, image: &zi_desktop::png::Image, colors: &[(u8, u8, u8); 16]) {
+        let Some(clip) = self.clip.intersection(dest) else { return; };
+        let mut map = [0u8; 16];
+        for (i, &(r, g, b)) in image.palette.iter().enumerate() {
+            let distance = |&(cr, cg, cb): &(u8, u8, u8)| {
+                let (dr, dg, db) = (i32::from(r) - i32::from(cr), i32::from(g) - i32::from(cg), i32::from(b) - i32::from(cb));
+                dr * dr + dg * dg + db * db
+            };
+            map[i] = (0..16).min_by_key(|&j| distance(&colors[j])).unwrap_or(0) as u8;
+        }
+        for y in clip.y..clip.y + clip.h {
+            let sy = usize::from(y - dest.y) * image.height as usize / dest.h as usize;
+            for x in clip.x..clip.x + clip.w {
+                let sx = usize::from(x - dest.x) * image.width as usize / dest.w as usize;
+                let byte = image.pixels[sy * (image.width as usize).div_ceil(2) + sx / 2];
+                let index = if sx & 1 == 0 { byte >> 4 } else { byte & 15 };
+                self.pixel_byte(usize::from(y) * STRIDE + usize::from(x) / 8, 0x80 >> (x % 8), map[index as usize]);
             }
         }
     }
@@ -145,6 +135,7 @@ impl<'a> Renderer<'a> {
         }
         self.fill(r, BLACK);
         self.fill(Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2), FACE);
+        if self.minimal { return; }
         let (a, b) = if pressed {
             (SHADOW, LIGHT)
         } else {
@@ -191,13 +182,15 @@ impl<'a> Renderer<'a> {
             self.mask(x, y, color, FONT[i..i + 16].try_into().unwrap());
         }
     }
-    pub fn frame(&mut self, client: Rect, bytes: &[u8]) {
+    pub fn frame(&mut self, client: Rect, bytes: &[u8], sx: u16, sy: u16) {
         let old = self.clip;
         let Some(clip) = old.intersection(client) else {
             return;
         };
         self.clip = clip;
         self.fill(client, FACE);
+        let view = Rect::new(sx, sy, client.w, client.h);
+        let translate = |r: Rect| Rect::new(client.x + (r.x - sx), client.y + (r.y - sy), r.w, r.h);
         let mut p = 2;
         while p < bytes.len() {
             let word = |i: usize| u16::from_le_bytes([bytes[i], bytes[i + 1]]);
@@ -207,10 +200,9 @@ impl<'a> Renderer<'a> {
                     let y = word(p + 3);
                     let w = word(p + 5);
                     let h = word(p + 7);
-                    self.fill(
-                        Rect::new(client.x.saturating_add(x), client.y.saturating_add(y), w, h),
-                        bytes[p + 9],
-                    );
+                    if let Some(r) = view.intersection(Rect::new(x, y, w, h)) {
+                        self.fill(translate(r), bytes[p + 9]);
+                    }
                     p += 10;
                 }
                 2 if p + 7 <= bytes.len() => {
@@ -220,12 +212,18 @@ impl<'a> Renderer<'a> {
                     if p + 7 + n > bytes.len() {
                         break;
                     }
-                    self.text(
-                        client.x.saturating_add(x),
-                        client.y.saturating_add(y),
-                        bytes[p + 5],
-                        &bytes[p + 7..p + 7 + n],
-                    );
+                    for (col, &b) in bytes[p + 7..p + 7 + n].iter().enumerate() {
+                        let gx = x.saturating_add(col as u16 * 8);
+                        let Some(glyph) = view.intersection(Rect::new(gx, y, 8, 16)) else { continue; };
+                        let mut rows = [0; 16];
+                        let shift = glyph.x - gx;
+                        let mask = 0xffu8 << (8 - glyph.w);
+                        for row in 0..glyph.h as usize {
+                            rows[row] = (FONT[b as usize * 16 + (glyph.y - y) as usize + row] << shift) & mask;
+                        }
+                        let at = translate(glyph);
+                        self.mask(at.x, at.y, bytes[p + 5], &rows);
+                    }
                     p += 7 + n;
                 }
                 _ => break,

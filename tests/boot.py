@@ -134,7 +134,12 @@ class Qmp:
                 return message["return"]
 
     def key(self, *keys):
-        self.call("send-key",keys=[{"type":"qcode","data":key} for key in keys])
+        # Give the guest time to consume key presses before releasing modifiers.
+        for down, order in ((True, keys), (False, reversed(keys))):
+            events = [{"type":"key", "data":{"down":down,
+                       "key":{"type":"qcode", "data":key}}} for key in order]
+            self.call("input-send-event", events=events)
+            if down: time.sleep(.08)
         time.sleep(.3)
 
     def type_text(self, text):
@@ -144,9 +149,9 @@ class Qmp:
         for char in text:
             key = punctuation.get(char, char)
             keys = key if isinstance(key, tuple) else (key,)
-            self.call("send-key", keys=[{"type":"qcode","data":k} for k in keys])
+            self.key(*keys)
             # The guest renders each keystroke on a slow VGA adapter.
-            time.sleep(.4)
+            time.sleep(.1)
 
     def mouse_command(self, command):
         result = self.call("human-monitor-command", **{"command-line": command})
@@ -181,6 +186,10 @@ def main():
     p.add_argument("--https",action="store_true")
     p.add_argument("--quick-https",metavar="URL",help="Test one HTTPS URL immediately after boot")
     p.add_argument("--quick-shell",action="store_true",help="Test shell commands immediately after boot")
+    p.add_argument("--quick-pci",action="store_true",help="Test PCI enumeration in the shell")
+    p.add_argument("--quick-desktop",action="store_true",help="Test desktop keyboard controls and locking")
+    p.add_argument("--quick-clipboard",action="store_true",help="Test text clipboard across applications")
+    p.add_argument("--quick-address",action="store_true",help="Test browser address editing")
     p.add_argument("--quick-reject",action="store_true",help="Test rejection of an untrusted TLS certificate")
     p.add_argument("--quick-power", choices=("shutdown", "reboot"), help="Test a guest power command")
     p.add_argument("--url",help="Verify a second HTTPS site using the address bar")
@@ -249,6 +258,84 @@ def main():
                     time.sleep(.5)
                 screen(name)
                 raise RuntimeError(f"Did not find {text!r} at ({x}, {y}); saw {read_text(shot, x, y, min(42, (640-x)//8))!r}; browser address {read_text(shot, 180, 145, 42)!r}")
+            if args.quick_address:
+                qmp.key("f6")
+                expect_text(170, 114, "Browser", "browser-ready.ppm")
+                qmp.key("ctrl", "l")
+                qmp.type_text("https://www.instagram.com/")
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    shot = qmp.screen(temp / "screen.ppm")
+                    if any(has_text(shot, x, 145, "https://www.instagram.com/") for x in (180, 188)):
+                        print("Browser address editing passed")
+                        return
+                    time.sleep(.3)
+                raise RuntimeError(f"Browser address editing failed: {read_text(shot, 180, 145, 42)!r}")
+            if args.quick_clipboard:
+                qmp.key("f6")
+                expect_text(170, 114, "Browser", "browser.ppm")
+                qmp.key("ctrl", "l")
+                qmp.key("ctrl", "c")
+                qmp.key("ctrl", "l")
+                qmp.type_text("other")
+                qmp.key("ctrl", "a")
+                qmp.key("ctrl", "v")
+                expect_text(180, 145, "https://example.com/", "browser-paste.ppm", 30)
+                qmp.key("f1")
+                qmp.key("n")
+                qmp.type_text("clip.txt")
+                qmp.key("ret")
+                qmp.key("ctrl", "v")
+                expect_text(110, 88, "https://example.com/", "file-paste.ppm", 30)
+                qmp.key("ctrl", "a")
+                qmp.key("ctrl", "x")
+                qmp.key("ctrl", "v")
+                expect_text(110, 88, "https://example.com/", "file-cut-paste.ppm", 30)
+                qmp.key("ctrl", "s")
+                expect_text(113, 100, "clip.txt", "clipboard-saved.ppm")
+                print("Browser and file editor clipboard passed")
+                return
+            if args.quick_desktop:
+                qmp.key("meta_l", "s")
+                expect_text(122, 90, "System search", "search.ppm")
+                qmp.type_text("clock")
+                qmp.key("ret")
+                expect_text(138, 69, "Clock", "search-clock.ppm")
+                qmp.key("meta_l", "left")
+                expect_text(8, 4, "Clock", "tiled-clock.ppm")
+                qmp.key("ctrl", "meta_l", "right")
+                expect_text(556, 8, "Desktop 2", "desktop-two.ppm")
+                qmp.key("ctrl", "meta_l", "left")
+                expect_text(556, 8, "Desktop 1", "desktop-one.ppm")
+                qmp.key("meta_l", "l")
+                expect_text(145, 150, "Set a desktop passphrase", "lock-setup.ppm")
+                qmp.type_text("testpass")
+                qmp.key("ret")
+                expect_text(145, 150, "Confirm your passphrase", "lock-confirm.ppm")
+                qmp.type_text("testpass")
+                qmp.key("ret")
+                expect_text(145, 150, "Desktop locked", "locked.ppm", 180)
+                qmp.type_text("wrong")
+                qmp.key("ret")
+                expect_text(145, 278, "Incorrect passphrase", "wrong-passphrase.ppm", 180)
+                qmp.type_text("testpass")
+                qmp.key("ret")
+                expect_text(8, 4, "Clock", "unlocked.ppm", 180)
+                print("Desktop search, tiling, workspaces and lock passed")
+                return
+            if args.quick_pci:
+                qmp.key("f7")
+                expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
+                qmp.type_text("lspci")
+                qmp.key("ret")
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline:
+                    shot = qmp.screen(temp / "screen.ppm")
+                    if any(has_text(shot, 204, y, "00:00.0 8086:1237 class 0600") for y in range(159, 384, 16)):
+                        print("PCI enumeration passed")
+                        return
+                    time.sleep(.5)
+                raise RuntimeError(f"PCI enumeration failed: {read_text(shot, 204, 207, 40)!r}")
             if args.quick_shell:
                 qmp.key("f7")
                 expect_text(204, 159, "Ziyou shell. Type help for commands.", "shell.ppm")
@@ -265,6 +352,7 @@ def main():
             if args.quick_reject:
                 port = untrusted_server(temp)
                 qmp.key("f6")
+                expect_text(170, 114, "Browser", "browser-ready.ppm")
                 qmp.key("ctrl", "l")
                 qmp.type_text(f"https://10.0.2.2:{port}/")
                 qmp.key("ret")
@@ -289,6 +377,7 @@ def main():
                 raise RuntimeError(f"Guest power command failed. Serial: {log}")
             if args.quick_https:
                 qmp.key("f6")
+                expect_text(170, 114, "Browser", "browser-ready.ppm")
                 qmp.key("ctrl", "l")
                 qmp.type_text(args.quick_https)
                 qmp.key("ret")
@@ -310,7 +399,7 @@ def main():
                         if has_text(shot, 176, 172, error):
                             raise RuntimeError(f"{args.quick_https}: {error}; address {read_text(shot, 180, 145, 42)!r}")
                     time.sleep(.5)
-                raise RuntimeError(f"HTTPS test timed out: {read_text(shot, 176, 172, 40)!r}")
+                raise RuntimeError(f"HTTPS test timed out: {read_text(shot, 176, 172, 40)!r}; address {read_text(shot, 180, 145, 42)!r}")
             screen("desktop.ppm")
             qmp.move(-280, 225)
             qmp.click()
@@ -410,6 +499,8 @@ def main():
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+            if os.environ.get("ZIYOU_TRACE_INPUT") and serial.exists():
+                shutil.copyfile(serial, ROOT / "build/input-trace.log")
 
 
 if __name__ == "__main__":

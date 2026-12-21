@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 use aunivra_tiny_abi::{
-    entry,
+    entry, key as shortcut,
     user::{self, Args},
 };
 use zi_ui::*;
@@ -27,11 +27,27 @@ struct Files {
     path_len: usize,
     body: [u8; 4096],
     body_len: usize,
+    body_selected: bool,
 }
 
 impl Files {
     fn refresh(&mut self) {
         self.len = user::list(if self.data { b"data" } else { b"/" }, &mut self.names).unwrap_or(0);
+        if self.data {
+            let mut written = 0;
+            let mut start = 0;
+            while start < self.len {
+                let line = self.names[start..self.len].iter().position(|&b| b == b'\n').unwrap_or(self.len - start);
+                if line != 0 && !self.names[start..start + line].starts_with(b"zi-") {
+                    self.names.copy_within(start..start + line, written);
+                    written += line;
+                    self.names[written] = b'\n';
+                    written += 1;
+                }
+                start += line + 1;
+            }
+            self.len = written;
+        }
         self.selected = 0;
         self.first = 0;
     }
@@ -65,7 +81,11 @@ impl Files {
             return;
         }
         self.path(&name[..n]);
+        self.body_selected = false;
         match user::read(&self.path[..self.path_len], &mut self.body) {
+            Ok(len) if self.body[..len].starts_with(b"\x89PNG\r\n\x1a\n") => {
+                open_image(&self.path[..self.path_len]);
+            }
             Ok(len)
                 if self.body[..len]
                     .iter()
@@ -122,7 +142,9 @@ impl Files {
                     if y >= 175 {
                         break;
                     }
-                    c.text(14, y, BLACK, &line[..line.len().min(39)]);
+                    let visible = &line[..line.len().min(39)];
+                    if self.body_selected { c.fill(12, y, (visible.len() as u16 * 8 + 4).min(318), 16, SELECT); }
+                    c.text(14, y, if self.body_selected { WHITE } else { BLACK }, visible);
                     y += 17;
                     start += line.len() + 1;
                 }
@@ -184,6 +206,7 @@ impl Files {
                 8 if self.path_len > 5 => self.path_len -= 1,
                 b'\n' if self.path_len > 5 => {
                     self.body_len = 0;
+                    self.body_selected = false;
                     self.mode = Mode::Edit;
                 }
                 b if (b.is_ascii_alphanumeric() || b".-_".contains(&b)) && self.path_len < 37 => {
@@ -194,12 +217,23 @@ impl Files {
             },
             Mode::Edit | Mode::View => match key {
                 27 => self.mode = Mode::List,
+                shortcut::SELECT_ALL => self.body_selected = true,
+                shortcut::COPY | shortcut::CUT if self.body_selected => {
+                    copy_text(&self.body[..self.body_len]);
+                    if key == shortcut::CUT && self.mode == Mode::Edit && self.body_len <= 1024 {
+                        self.body_len = 0; self.body_selected = false;
+                    }
+                }
                 19 if self.mode == Mode::Edit => self.save(),
+                8 if self.mode == Mode::Edit && self.body_selected => {
+                    self.body_len = 0; self.body_selected = false;
+                }
                 8 if self.mode == Mode::Edit && self.body_len > 0 => self.body_len -= 1,
                 b if self.mode == Mode::Edit
                     && (b == b'\n' || (32..=126).contains(&b))
-                    && self.body_len < self.body.len() =>
+                    && (self.body_selected || self.body_len < self.body.len()) =>
                 {
+                    if self.body_selected { self.body_len = 0; self.body_selected = false; }
                     self.body[self.body_len] = b;
                     self.body_len += 1;
                 }
@@ -281,14 +315,18 @@ fn main(_: Args) -> u8 {
         path_len: 0,
         body: [0; 4096],
         body_len: 0,
+        body_selected: false,
     };
     files.refresh();
     loop {
         files.draw();
         match event() {
             Some(Event::Key(k)) => files.key(k),
+            Some(Event::Paste(k)) if (32..=126).contains(&k) || k == b'\n' => {
+                if files.mode == Mode::Edit { files.key(k); }
+            }
             Some(Event::Click(x, y)) => files.click(x, y),
-            None => {}
+            _ => {}
         }
     }
 }

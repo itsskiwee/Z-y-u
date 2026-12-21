@@ -1,5 +1,7 @@
 #![no_std]
 
+pub mod file_store;
+
 /// Fixed-point arithmetic with three decimal places and checked results.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Calculator {

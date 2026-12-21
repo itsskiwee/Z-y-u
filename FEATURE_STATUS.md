@@ -1,6 +1,6 @@
 # Feature status
 
-This is the status of the current BIOS build. **Implemented** means the
+This is the status of the current builds. **Implemented** means the
 feature exists in the build, **Partial** means the stated scope is limited,
 and **Missing** means the requested capability is still open. QEMU coverage
 is not a substitute for testing physical hardware.
@@ -9,8 +9,8 @@ is not a substitute for testing physical hardware.
 
 | Feature | Priority | Status |
 | --- | --- | --- |
-| x86-64 | P0 | Partial. The BIOS loader is built for x86-64 but the kernel and applications run in 32-bit protected mode. |
-| UEFI boot | P0 | Missing from the published BIOS image. |
+| x86-64 | P0 | Partial. The x64 UEFI loader enters the 32-bit kernel and applications. A 64-bit kernel remains open. |
+| UEFI boot | P0 | Implemented for the tested x64 QEMU VGA target. Hybrid disk and UEFI ISO boot paths are available. |
 | Legacy BIOS | P1 | Implemented for the QEMU PC target. |
 | Physical memory | P0 | Implemented with a page allocator. |
 | Virtual memory | P0 | Partial. Fixed user mappings and guard pages. |
@@ -33,7 +33,7 @@ is not a substitute for testing physical hardware.
 | Keyboard | P0 | Implemented for PS/2. |
 | Mouse | P1 | Implemented for PS/2. |
 | Framebuffer graphics | P0 | Partial. Planar VGA mode 12h. |
-| PCI/PCIe enumeration | P0 | Missing. |
+| PCI/PCIe enumeration | P0 | Partial. Read-only PCI configuration mechanism 1 enumeration is available through `lspci`; ECAM is absent. |
 | SATA/AHCI, NVMe, USB 2.0/3.0 | P1 | Missing. |
 | Ethernet | P1 | Partial. Fixed-address NE2000 ISA driver. |
 | Wi-Fi, audio output | P1 | Missing from the desktop build. |
@@ -74,7 +74,7 @@ is not a substitute for testing physical hardware.
 | Process isolation and memory protection | P0 | Partial. User mappings and guard pages. |
 | NX | P0 | Missing in the current paging mode. |
 | Secure random | P0 | Partial. Hardware RDRAND is required and failures are reported. |
-| User authentication | P1 | Missing from the published build. |
+| User authentication | P1 | Partial. The manual desktop lock uses a salted PBKDF2 passphrase. Boot login, user accounts, and privilege enforcement remain missing. |
 | ASLR, stack protection, sandboxing, audit logging | P1 | Missing. |
 | Signed updates and package verification | P1 | Missing. |
 | Secure Boot, mandatory access control, TPM, hardware authentication | P2 | Missing. |
@@ -91,7 +91,7 @@ is not a substitute for testing physical hardware.
 
 The shell supports `help`, `clear`, `pwd`, `cd`, `ls`, `cat`, `echo`,
 `cp`, `mv`, `rm`, `grep`, `find`, `ps`, `top`, `free`, `df`, `mount`,
-`history`, and `source`. `shutdown confirm` and `reboot confirm` passed
+`history`, `lspci`, and `source`. `shutdown confirm` and `reboot confirm` passed
 in QEMU. Shutdown currently requires QEMU's PC ACPI interface. General
 `mkdir`, `kill`, `ping`, `ip`, `curl`, and `chmod` commands remain open.
 
@@ -103,8 +103,10 @@ in QEMU. Shutdown currently requires QEMU's PC ACPI interface. General
 | File manager, settings, task monitor | P1 | Implemented within the current storage and hardware limits. |
 | Graphical terminal | P1 | Partial. The shell runs in a desktop window. |
 | Fonts | P1 | Implemented with a bitmap font. |
-| Clipboard, notifications, display resolution, network settings | P1 | Missing from the published build. |
-| Accessibility | P1 | Partial. Keyboard navigation, shortcuts and high contrast are available. |
+| Clipboard | P1 | Partial. Text copy, cut, select-all and paste work in the browser address, file editor and shell input, up to 1 KiB. |
+| Notifications | P1 | Partial. Transient desktop messages and quick controls are available. |
+| Display resolution, network settings | P1 | Missing. The display uses fixed 640×480 VGA. |
+| Accessibility | P1 | Partial. Keyboard search, shortcuts, window tiling, four workspaces, high contrast, dark and minimal modes are available. |
 | Multi-monitor, GPU rendering | P2 | Missing. |
 
 ## 8. Application ecosystem
@@ -137,7 +139,7 @@ in QEMU. Shutdown currently requires QEMU's PC ACPI interface. General
 
 | Feature | Priority | Status |
 | --- | --- | --- |
-| Bootable ISO | P0 | Missing. A bootable BIOS disk image is provided. |
+| Bootable ISO | P0 | Implemented for x64 UEFI El Torito boot in QEMU. Legacy BIOS uses the hybrid disk image. |
 | Virtual machines | P0 | Implemented for the tested QEMU configuration. |
 | USB installation, installer, hardware detection, updates, recovery, crash dumps, diagnostics, rollback | P1 | Missing. |
 | Snapshots, live USB, automated hardware compatibility testing | P2 | Missing. |

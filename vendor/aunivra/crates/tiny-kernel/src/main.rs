@@ -21,6 +21,8 @@ mod ethernet;
 mod net;
 #[cfg(feature = "programs")]
 mod task;
+#[cfg(feature = "programs")]
+mod pci;
 mod timer;
 #[cfg(feature = "graphics")]
 mod vga;
@@ -52,6 +54,7 @@ struct Console {
     extended: u8,
     shift: u8,
     ctrl: u8,
+    meta: u8,
     #[cfg(feature = "programs")]
     keys: [u8; 32],
     #[cfg(feature = "programs")]
@@ -131,8 +134,26 @@ impl Console {
             match scan {
                 0x1d => self.ctrl |= 2,
                 0x9d => self.ctrl &= !2,
+                0x38 => self.meta |= 1,
+                0xb8 => self.meta &= !1,
+                0x5b | 0x5c => self.meta |= 2,
+                0xdb | 0xdc => self.meta &= !2,
                 0x1c => return Some(b'\n'),
                 0x35 => return Some(b'/'),
+                #[cfg(feature = "graphics")]
+                0x37 => return Some(aunivra_tiny_abi::key::SCREENSHOT),
+                #[cfg(feature = "graphics")]
+                0x48 | 0x50 | 0x4b | 0x4d if self.meta & 2 != 0 => {
+                    use aunivra_tiny_abi::key::*;
+                    return Some(match (scan, self.ctrl != 0) {
+                        (0x4b, true) => PREVIOUS_DESKTOP,
+                        (0x4d, true) => NEXT_DESKTOP,
+                        (0x48, _) => SNAP_UP,
+                        (0x50, _) => SNAP_DOWN,
+                        (0x4b, _) => SNAP_LEFT,
+                        _ => SNAP_RIGHT,
+                    });
+                }
                 #[cfg(feature = "graphics")]
                 0x48 if self.ctrl != 0 => return Some(0x85),
                 0x50 if self.ctrl != 0 => return Some(0x86),
@@ -155,6 +176,26 @@ impl Console {
             self.extended -= 1;
             return None;
         }
+        #[cfg(feature = "graphics")]
+        if self.meta & 2 != 0 {
+            use aunivra_tiny_abi::key::*;
+            let action = match scan {
+                0x12 => FILES,
+                0x14 => TERMINAL,
+                0x26 => LOCK,
+                0x20 => DESKTOP,
+                0x1f if self.shift != 0 => REGION,
+                0x1f => SEARCH,
+                0x17 => SETTINGS,
+                _ => 0,
+            };
+            if action != 0 { return Some(action); }
+            if scan < 0x80 && scan != 0x1d && scan != 0x2a && scan != 0x36
+                && scan != 0x38 && scan != 0x60
+            {
+                return None;
+            }
+        }
         match scan {
             // A release already queued at reset can still be an untranslated
             // set-2 F0 pair. Never interpret its second byte as a key press.
@@ -163,11 +204,28 @@ impl Console {
             0xe1 => self.extended = 5,
             0x1d => self.ctrl |= 1,
             0x9d => self.ctrl &= !1,
+            0x38 => self.meta |= 1,
+            0xb8 => self.meta &= !1,
             0x2a => self.shift |= 1,
             0xaa => self.shift &= !1,
             0x36 => self.shift |= 2,
             0xb6 => self.shift &= !2,
+            #[cfg(feature = "graphics")]
+            0x2e if self.ctrl != 0 => return Some(aunivra_tiny_abi::key::COPY),
+            #[cfg(not(feature = "graphics"))]
             0x2e if self.ctrl != 0 => return Some(3),
+            #[cfg(feature = "graphics")]
+            0x2d if self.ctrl != 0 => return Some(aunivra_tiny_abi::key::CUT),
+            #[cfg(feature = "graphics")]
+            0x2f if self.ctrl != 0 && self.shift != 0 => return Some(aunivra_tiny_abi::key::PASTE_PLAIN),
+            #[cfg(feature = "graphics")]
+            0x2f if self.ctrl != 0 => return Some(aunivra_tiny_abi::key::PASTE),
+            #[cfg(feature = "graphics")]
+            0x1e if self.ctrl != 0 => return Some(aunivra_tiny_abi::key::SELECT_ALL),
+            #[cfg(feature = "graphics")]
+            0x0f if self.meta & 1 != 0 => return Some(aunivra_tiny_abi::key::SWITCH),
+            #[cfg(feature = "graphics")]
+            0x01 if self.ctrl != 0 && self.shift != 0 => return Some(aunivra_tiny_abi::key::TASKS),
             #[cfg(feature = "graphics")]
             0x1f if self.ctrl != 0 => return Some(19), // Ctrl+S
             #[cfg(feature = "graphics")]
@@ -336,10 +394,14 @@ pub extern "C" fn _start(bios: u32, _end: usize, _low: usize) -> ! {
     };
     console.clear();
     console.write(b"AUNIVRA i686\n");
+    #[cfg(feature = "storage-ata-pio")]
+    if bios == 3 {
+        unsafe { ata_pio::initialize_boot_ram(); }
+    }
     #[cfg(feature = "programs")]
     task::initialize(_end, _low);
     #[cfg(feature = "graphics")]
-    if bios == 2 {
+    if matches!(bios, 2 | 3) {
         vga::initialize();
         mouse::initialize();
     }

@@ -16,6 +16,25 @@ pub const RED: u8 = 12;
 pub const GREEN: u8 = 13;
 pub const FRAME_SIZE: usize = 1536;
 
+/// Persisted desktop preferences. Older two- and three-byte files remain valid.
+pub const PREF_BYTES: usize = 8;
+pub const SECONDS: usize = 0;
+pub const COLOR: usize = 1;
+pub const CONTRAST: usize = 2;
+pub const DARK: usize = 3;
+pub const AUTO_HIDE: usize = 4;
+pub const RESOURCE: usize = 5;
+pub const MINIMAL: usize = 6;
+
+pub fn preferences(bytes: &[u8]) -> [u8; PREF_BYTES] {
+    let mut prefs = [1, 0, 0, 0, 0, 0, 0, 0];
+    if matches!(bytes.len(), 2 | 3 | PREF_BYTES) {
+        let len = bytes.len();
+        for i in 0..len { prefs[i] = u8::from(bytes[i] != 0); }
+    }
+    prefs
+}
+
 pub const APP_COUNT: usize = 7;
 pub const APP_NAMES: [&[u8]; APP_COUNT] = [
     b"Files",
@@ -36,10 +55,10 @@ pub const COMMANDS: [&[u8]; APP_COUNT] = [
     b"shell.elf",
 ];
 pub const SIZES: [(u16, u16); APP_COUNT] = [
-    (350, 260),
+    (350, 300),
     (232, 252),
     (216, 120),
-    (312, 172),
+    (312, 206),
     (360, 260),
     (470, 330),
     (444, 310),
@@ -125,12 +144,15 @@ impl Default for Canvas {
 pub enum Event {
     Key(u8),
     Click(u16, u16),
+    RightClick(u16, u16),
+    Paste(u8),
 }
 
 #[cfg(target_arch = "x86")]
 pub fn event() -> Option<Event> {
     use aunivra_tiny_abi::user;
     let key = user::key(true).ok().flatten()?;
+    if key == 0xfd { return Some(Event::Paste(user::key(true).ok().flatten()?)); }
     if key != 0xff {
         return Some(Event::Key(key));
     }
@@ -140,7 +162,29 @@ pub fn event() -> Option<Event> {
     }
     let x = u16::from(bytes[0].saturating_sub(1)) + u16::from(bytes[1].saturating_sub(1)) * 127;
     let y = u16::from(bytes[2].saturating_sub(1)) + u16::from(bytes[3].saturating_sub(1)) * 127;
-    Some(Event::Click(x, y))
+    Some(if bytes[4] == 2 { Event::RightClick(x, y) } else { Event::Click(x, y) })
+}
+
+/// Send text to the desktop clipboard without changing the displayed frame.
+#[cfg(target_arch = "x86")]
+pub fn copy_text(text: &[u8]) {
+    let n = text.len().min(1024);
+    let mut packet = [0; 1027];
+    packet[..2].copy_from_slice(&((n + 3) as u16).to_le_bytes());
+    packet[2] = 0xfe;
+    packet[3..3 + n].copy_from_slice(&text[..n]);
+    let _ = aunivra_tiny_abi::user::write(&packet[..3 + n]);
+}
+
+/// Ask the desktop to open a PNG in its image viewer.
+#[cfg(target_arch = "x86")]
+pub fn open_image(path: &[u8]) {
+    let n = path.len().min(37);
+    let mut packet = [0; 40];
+    packet[..2].copy_from_slice(&((n + 3) as u16).to_le_bytes());
+    packet[2] = 0xfb;
+    packet[3..3 + n].copy_from_slice(&path[..n]);
+    let _ = aunivra_tiny_abi::user::write(&packet[..3 + n]);
 }
 
 pub fn decimal(mut n: u32, out: &mut [u8; 10]) -> &[u8] {

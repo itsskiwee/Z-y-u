@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-use aunivra_tiny_abi::{entry, user::{self, Args}, TaskInfo};
+use aunivra_tiny_abi::{entry, key as shortcut, user::{self, Args}, TaskInfo};
 use core::fmt::{self, Write};
 use zi_ui::*;
 entry!(main);
@@ -34,6 +34,7 @@ struct Shell {
     input: [u8; 128],
     len: usize,
     cursor: usize,
+    selected: bool,
     history: [[u8; 128]; HISTORY],
     lengths: [usize; HISTORY],
     history_len: usize,
@@ -43,7 +44,7 @@ impl Shell {
     fn new() -> Self {
         let mut s = Self {
             data: true, lines: [[b' '; COLS]; 64], count: 0,
-            input: [0; 128], len: 0, cursor: 0,
+            input: [0; 128], len: 0, cursor: 0, selected: false,
             history: [[0; 128]; HISTORY], lengths: [0; HISTORY],
             history_len: 0, history_pos: 0,
         };
@@ -103,7 +104,7 @@ impl Shell {
         let result = (|| -> Result<(), &'static [u8]> {
             match cmd {
                 b"help" => {
-                    let _ = out.add(b"help clear pwd cd ls cat echo cp mv rm\ngrep find ps top free df mount history\nsource FILE, pipes |, output > FILE\nshutdown confirm, reboot confirm\nUp/down recall. Left/right edit.\n");
+                    let _ = out.add(b"help clear pwd cd ls cat echo cp mv rm\ngrep find ps top free df mount history\nlspci, source FILE, pipes |, output > FILE\nshutdown confirm, reboot confirm\nUp/down recall. Left/right edit.\n");
                 }
                 b"shutdown" | b"reboot" => {
                     if arg != b"confirm" {
@@ -189,6 +190,10 @@ impl Shell {
                     let n = self.path(arg, &mut path).ok_or(b"Invalid file name".as_slice())?;
                     user::remove(&path[..n]).map_err(|_| b"Cannot remove file".as_slice())?;
                 }
+                b"lspci" => {
+                    if !arg.is_empty() { return Err(b"Usage: lspci"); }
+                    list_pci(&mut out)?;
+                }
                 b"ps" | b"top" => {
                     let _ = out.add(b"ID  KiB  State  Name\n");
                     for i in 0..32 {
@@ -257,6 +262,11 @@ impl Shell {
     }
     fn key(&mut self, key: u8) {
         match key {
+            shortcut::SELECT_ALL => self.selected = true,
+            shortcut::COPY | shortcut::CUT if self.selected => {
+                copy_text(&self.input[..self.len]);
+                if key == shortcut::CUT { self.len = 0; self.cursor = 0; self.selected = false; }
+            }
             b'\n' => {
                 let command = self.input;
                 let len = self.len;
@@ -274,9 +284,11 @@ impl Shell {
                 }
                 self.len = 0;
                 self.cursor = 0;
+                self.selected = false;
                 self.history_pos = self.history_len;
             }
             0x80 | 0x81 => {
+                self.selected = false;
                 if key == 0x80 { self.history_pos = self.history_pos.saturating_sub(1); }
                 else { self.history_pos = (self.history_pos + 1).min(self.history_len); }
                 if self.history_pos < self.history_len {
@@ -285,8 +297,9 @@ impl Shell {
                 } else { self.len = 0; }
                 self.cursor = self.len;
             }
-            0x82 => self.cursor = self.cursor.saturating_sub(1),
-            0x83 => self.cursor = (self.cursor + 1).min(self.len),
+            0x82 => { self.selected = false; self.cursor = self.cursor.saturating_sub(1); }
+            0x83 => { self.selected = false; self.cursor = (self.cursor + 1).min(self.len); }
+            8 | 0x84 if self.selected => { self.len = 0; self.cursor = 0; self.selected = false; }
             8 if self.cursor > 0 => {
                 self.input.copy_within(self.cursor..self.len, self.cursor - 1);
                 self.cursor -= 1;
@@ -296,7 +309,8 @@ impl Shell {
                 self.input.copy_within(self.cursor + 1..self.len, self.cursor);
                 self.len -= 1;
             }
-            b if (32..=126).contains(&b) && self.len < self.input.len() => {
+            b if (32..=126).contains(&b) && (self.selected || self.len < self.input.len()) => {
+                if self.selected { self.len = 0; self.cursor = 0; self.selected = false; }
                 self.input.copy_within(self.cursor..self.len, self.cursor + 1);
                 self.input[self.cursor] = b;
                 self.cursor += 1;
@@ -315,7 +329,8 @@ impl Shell {
         c.text(10, 258, BLACK, if self.data { b"/data$" } else { b"/$" });
         let start = self.cursor.saturating_sub(42);
         let end = (start + 42).min(self.len);
-        c.text(66, 258, BLACK, &self.input[start..end]);
+        if self.selected { c.fill(64, 256, 340, 20, SELECT); }
+        c.text(66, 258, if self.selected { WHITE } else { BLACK }, &self.input[start..end]);
         let x = 66 + (self.cursor - start) as u16 * 8;
         c.fill(x, 274, 7, 2, BLACK);
         c.present();
@@ -328,10 +343,35 @@ fn trim(mut bytes: &[u8]) -> &[u8] {
     bytes
 }
 
+fn list_pci(out: &mut Output) -> Result<(), &'static [u8]> {
+    for bus in 0..=255u16 {
+        for device in 0..32u16 {
+            let mut functions = 1;
+            for function in 0..8u16 {
+                if function >= functions { break; }
+                let bdf = (bus << 8) | (device << 3) | function;
+                let mut words = [0; 3];
+                if !user::pci_info(bdf, &mut words).map_err(|_| b"PCI read failed".as_slice())? {
+                    continue;
+                }
+                if function == 0 && (words[2] >> 16) & 0x80 != 0 { functions = 8; }
+                write!(out, "{bus:02x}:{device:02x}.{function} {:04x}:{:04x} class {:04x}\n",
+                    words[0] & 0xffff, words[0] >> 16, words[1] >> 16)
+                    .map_err(|_| b"PCI list exceeds output limit".as_slice())?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main(_: Args) -> u8 {
     let mut shell = Shell::new();
     loop {
         shell.draw();
-        if let Some(Event::Key(key)) = event() { shell.key(key); }
+        match event() {
+            Some(Event::Key(key)) => shell.key(key),
+            Some(Event::Paste(key)) if (32..=126).contains(&key) => shell.key(key),
+            _ => {}
+        }
     }
 }

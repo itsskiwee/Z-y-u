@@ -7,6 +7,22 @@ pub type Sector = [u8; 512];
 pub const DATA_SECTORS: u32 = 256;
 const STATUS: u16 = 0x1f7;
 
+// UEFI supplies a read-only archive when booting from optical or disk media.
+static mut BOOT_RAM: (usize, usize) = (0, 0);
+
+/// Called only by the UEFI entry path after validating and reserving the archive.
+pub unsafe fn initialize_boot_ram() {
+    let base = unsafe { (0x7000 as *const u32).read_volatile() } as usize;
+    let size = unsafe { (0x7004 as *const u32).read_volatile() } as usize;
+    if base >= 0x100000 && size != 0 && size % 512 == 0 && base.checked_add(size).is_some() {
+        unsafe { BOOT_RAM = (base, size); }
+    }
+}
+
+fn boot_ram() -> (usize, usize) {
+    unsafe { *core::ptr::addr_of!(BOOT_RAM) }
+}
+
 #[derive(Clone, Copy)]
 pub enum Disk {
     Boot = 0,
@@ -76,6 +92,10 @@ impl Disk {
     }
 
     pub fn identify(self, sector: &mut Sector) -> Result<u32> {
+        let (base, size) = boot_ram();
+        if matches!(self, Self::Boot) && base != 0 {
+            return Ok((49 + size / 512) as u32);
+        }
         self.command(0, 0xec)?;
         receive(sector)?;
         let word = |i: usize| u16::from_le_bytes([sector[2 * i], sector[2 * i + 1]]);
@@ -87,6 +107,13 @@ impl Disk {
     }
 
     pub fn read(self, lba: u32, sector: &mut Sector) -> Result<()> {
+        let (base, size) = boot_ram();
+        if matches!(self, Self::Boot) && base != 0 {
+            let offset = lba.checked_sub(49).ok_or(INVALID)? as usize * 512;
+            if offset >= size { return Err(INVALID); }
+            unsafe { core::ptr::copy_nonoverlapping((base + offset) as *const u8, sector.as_mut_ptr(), 512); }
+            return Ok(());
+        }
         self.command(lba, 0x20)?;
         receive(sector)
     }

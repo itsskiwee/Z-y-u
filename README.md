@@ -31,12 +31,38 @@ A prebuilt image is available in [dist/ziy-boot.zip](dist/ziy-boot.zip).
 It includes the image checksum. After rebuilding, run
 `python scripts/package.py` to refresh the package.
 
+For x64 UEFI and ISO media, install the UEFI target and use the separate build.
+
+```powershell
+rustup target add x86_64-unknown-uefi --toolchain 1.99.0-x86_64-pc-windows-gnu
+.\scripts\build-uefi.ps1
+python tests/uefi.py
+python tests/uefi.py --iso --no-data
+python tests/uefi.py --bios
+python scripts/package-uefi.py
+```
+
+See [UEFI boot media](docs/uefi.md) for the hybrid disk, ISO, and limitations.
+Prebuilt UEFI media and checksums are in [dist/ziy-uefi.zip](dist/ziy-uefi.zip).
+
 ## Desktop
 
 Open Files, Calculator, Clock, Settings, Tasks, Browser, and Shell from the
 desktop or Start menu. F1 through F7 open or focus them in that order. Tab
 cycles open windows. Ctrl+arrow keys move the active window, and Ctrl+W closes
 it. You can also drag title bars and use their buttons to minimize or close.
+
+Win+S opens search, Win+E opens Files, Win+T opens Shell, and Win+I opens
+Settings. Win+arrow tiles the active window. Ctrl+Win+left or right switches
+workspaces, Win+D shows the desktop, and Alt+Tab switches windows.
+Print Screen saves a PNG and Win+Shift+S selects a region. Screenshots share
+the 4 KiB per-file storage limit. Open saved PNGs from Files.
+
+Win+L sets up or opens the desktop lock. It uses a salted PBKDF2 passphrase
+and requires writable storage and RDRAND. The lock protects the current
+desktop session. System-wide accounts and boot authentication remain open.
+Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V support text in the browser address,
+file editor and shell input, up to 1 KiB.
 
 Files starts in the writable data volume. Press N to name a file, Enter to
 edit, and Ctrl+S to save. Enter opens a selected file, Escape returns to the
@@ -50,7 +76,7 @@ contrast. Tasks lists process
 pages and the free physical pages available to applications.
 
 Shell supports help, clear, pwd, cd, ls, cat, echo, cp, mv, rm, grep, find,
-ps, top, free, df, mount, history, and source. Up and down recall commands,
+ps, top, free, df, mount, history, lspci, and source. Up and down recall commands,
 and left and right move the cursor. Pipes and output redirection are bounded
 to 4 KiB. Scripts contain one command per line. The current filesystem has
 only the root and data directories.
@@ -106,11 +132,17 @@ and active browsing CPU usage remain unmeasured.
 
 ```powershell
 cargo test -p zi-apps --lib
+cargo test -p zi-desktop --lib
 cargo test -p zi-browser --lib
 python scripts/make-font.py --check
 python tests/boot.py
 python tests/boot.py --https --url https://www.wikipedia.org/ --tls-reject
 python tests/boot.py --quick-shell
+python tests/boot.py --quick-pci
+python tests/boot.py --quick-desktop
+python tests/boot.py --quick-clipboard
+python tests/boot.py --quick-address
+python tests/desktop.py
 python tests/boot.py --quick-https instagram.com
 python tests/boot.py --quick-reject
 python tests/boot.py --quick-power shutdown

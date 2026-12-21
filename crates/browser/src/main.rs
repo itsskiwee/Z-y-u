@@ -9,7 +9,7 @@ use zi_browser::page;
 
 use alloc::string::String;
 use aunivra_tiny_abi::{
-    entry,
+    entry, key as shortcut,
     user::{self, Args},
 };
 use linked_list_allocator::LockedHeap;
@@ -121,6 +121,11 @@ impl Browser {
     fn key(&mut self, key: u8) {
         match key {
             12 => { self.selected = true; self.link_focus = None; } // Ctrl+L
+            shortcut::SELECT_ALL => { self.selected = true; self.link_focus = None; }
+            shortcut::COPY | shortcut::CUT if self.selected => {
+                copy_text(&self.address[..self.len]);
+                if key == shortcut::CUT { self.len = 0; self.selected = false; }
+            }
             0x89 | 0x8a => { // Ctrl+J and Ctrl+K move between links.
                 if let Some(i) = self.page.next_link(self.link_focus, self.first, key == 0x89) {
                     self.selected = false;
@@ -203,8 +208,9 @@ fn main(_: Args) -> u8 {
         b.draw();
         match event() {
             Some(Event::Key(k)) => b.key(k),
+            Some(Event::Paste(k)) if (33..=126).contains(&k) => b.key(k),
             Some(Event::Click(x, y)) => b.click(x, y),
-            None => {}
+            _ => {}
         }
     }
 }
