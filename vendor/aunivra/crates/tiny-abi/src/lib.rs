@@ -1,0 +1,76 @@
+//! Aunivra i686 application ABI v1. Shared by the loader and no_std applications.
+#![no_std]
+
+pub mod call {
+    pub const EXIT: u32 = 0;
+    pub const WRITE: u32 = 1;
+    pub const KEY: u32 = 2;
+    pub const READ: u32 = 3;
+    pub const SAVE: u32 = 4;
+    pub const REMOVE: u32 = 5;
+    pub const LIST: u32 = 6;
+    pub const PAGES: u32 = 7;
+    pub const TICKS: u32 = 8;
+    pub const SLEEP: u32 = 9;
+    pub const EXEC: u32 = 10;
+    pub const SPAWN: u32 = 11;
+    pub const SEND: u32 = 12;
+    pub const RECEIVE: u32 = 13;
+    pub const CLOSE: u32 = 14;
+    pub const VIDEO: u32 = 15;
+    pub const PALETTE: u32 = 16;
+    pub const POINTER: u32 = 17;
+    pub const TIME: u32 = 18;
+    pub const TASK: u32 = 19;
+    pub const NET_INIT: u32 = 20;
+    pub const NET_TX: u32 = 21;
+    pub const NET_RX: u32 = 22;
+    pub const RANDOM: u32 = 23;
+    pub const EPOCH: u32 = 24;
+    pub const FREE_PAGES: u32 = 25;
+}
+
+/// VGA drawing primitives. A mask contains sixteen 8-pixel rows.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Draw {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    pub kind: u8,
+    pub color: u8,
+    pub mask: [u8; 16],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct TaskInfo {
+    pub id: u32,
+    pub pages: u32,
+    pub state: u32,
+    pub name: [u8; 16],
+}
+
+pub mod error {
+    pub const INVALID: i32 = -1;
+    pub const POINTER: i32 = -2;
+    pub const MISSING: i32 = -3;
+    pub const IO: i32 = -4;
+    pub const FULL: i32 = -5;
+    pub const READ_ONLY: i32 = -6;
+    pub const TOO_BIG: i32 = -7;
+    pub const CORRUPT: i32 = -8;
+    pub const UNKNOWN: i32 = -9;
+    pub const NO_DEVICE: i32 = -10;
+    pub const TIMEOUT: i32 = -11;
+}
+
+pub const PAGE: usize = 4096;
+pub const TICKS_PER_SECOND: u32 = 25;
+pub const MAX_ARGS: usize = 12;
+pub const MAX_PATH: usize = 37;
+pub type Result<T> = core::result::Result<T, i32>;
+
+#[cfg(target_arch = "x86")]
+pub mod user;

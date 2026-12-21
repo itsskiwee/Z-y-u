@@ -1,0 +1,9 @@
+[package]
+name = "zi-apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zi-ui = { path = "../ui" }
+aunivra-tiny-abi = { path = "../../vendor/aunivra/crates/tiny-abi" }

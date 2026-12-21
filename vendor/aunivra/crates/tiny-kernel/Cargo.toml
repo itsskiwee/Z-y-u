@@ -1,0 +1,19 @@
+[package]
+name = "aunivra-tiny-kernel"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+
+[features]
+default = []
+programs = ["storage-ata-pio"]
+init = ["programs"]
+graphics = ["programs"]
+ethernet = ["programs"]
+expanded = ["programs", "network-ne2000", "audio-pc-speaker"]
+audio-pc-speaker = []
+storage-ata-pio = ["dep:aunivra-tiny-abi"]
+network-ne2000 = []
+
+[dependencies]
+aunivra-tiny-abi = { path = "../tiny-abi", optional = true }

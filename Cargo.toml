@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["vendor/aunivra/crates/tiny-abi", "vendor/aunivra/crates/tiny-kernel", "vendor/aunivra/crates/tiny-loader", "crates/ui", "crates/desktop", "crates/apps", "crates/browser"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

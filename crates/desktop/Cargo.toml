@@ -1,0 +1,13 @@
+[package]
+name = "zi-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "desktop"
+path = "src/main.rs"
+
+[dependencies]
+zi-ui = { path = "../ui" }
+aunivra-tiny-abi = { path = "../../vendor/aunivra/crates/tiny-abi" }
