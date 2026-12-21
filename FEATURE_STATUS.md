@@ -56,7 +56,7 @@ This checklist records the requested features for the current build. **Implement
 | Directory management | P0 | Partial | Shell and Files support nested data directories, 32-byte paths and empty-folder removal. |
 | FAT32 support | P0 | Partial | Read-only 8.3 names in userspace through /esp. Kernel writes and long names remain open. |
 | Persistent storage | P0 | Implemented | Separate IDE data image. |
-| File permissions | P0 | Missing | No ownership or permission enforcement. |
+| File permissions | P0 | Partial | Persistent mode bits enforce owner read, write and execute on the data volume. Separate user and group identities remain open. |
 | GPT and MBR partition support | P1 | Partial | FAT32 reader can discover MBR partitions. General partition management and GPT support remain open. |
 | EXT4 support | P1 | Missing |  |
 | NTFS interoperability | P2 | Missing |  |

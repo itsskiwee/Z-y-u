@@ -24,7 +24,7 @@ def file_from_data(image, name):
         record = directory[28 + slot * 40:68 + slot * 40]
         if record[:32].split(b"\0", 1)[0] == name:
             size = int.from_bytes(record[32:34], "little")
-            start = (2 + 16 * slot + 8 * record[34]) * 512
+            start = (2 + 16 * slot + 8 * (record[34] & 1)) * 512
             return raw[start:start + size]
     raise AssertionError(f"Missing {name!r}")
 

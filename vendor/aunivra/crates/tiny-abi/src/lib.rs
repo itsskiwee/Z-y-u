@@ -33,6 +33,8 @@ pub mod call {
     pub const MKDIR: u32 = 28;
     pub const READ_SECTOR: u32 = 29;
     pub const IDLE_TICKS: u32 = 30;
+    pub const CHMOD: u32 = 31;
+    pub const FILE_MODE: u32 = 32;
 }
 
 /// Desktop key events, separate from ASCII and the application function keys.
@@ -94,6 +96,7 @@ pub mod error {
     pub const UNKNOWN: i32 = -9;
     pub const NO_DEVICE: i32 = -10;
     pub const TIMEOUT: i32 = -11;
+    pub const PERMISSION: i32 = -12;
 }
 
 pub const PAGE: usize = 4096;

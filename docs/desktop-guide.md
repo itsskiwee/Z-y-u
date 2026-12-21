@@ -34,8 +34,8 @@ shows the used share of the application page pool. The clipboard panel is
 available from quick settings.
 
 Super+L sets a local passphrase on first use. The lock protects the current
-desktop session. Boot authentication, file permissions, and protection against
-offline disk access remain unimplemented.
+desktop session. Boot authentication and protection against offline disk
+access remain unimplemented.
 
 ## Files
 
@@ -78,6 +78,21 @@ history, Ctrl+N opens a tab, and Ctrl+J toggles split panes. Click a tab or
 pane to focus it. Use `theme dark` or `theme light` to change the terminal
 appearance. Type `help` for commands.
 
+Use `stat FILE` to inspect a mode and `chmod 640 FILE` to change it.
+The data volume enforces the owner read, write and execute bits. Directory
+traversal requires execute permission, and creating or removing entries
+requires write permission on the parent. Executing a data-volume ELF requires
+read and execute permission. All applications currently share one identity
+and can change modes on reachable entries. Group and other bits are stored for
+future use. Older data-volume entries retain mode 777 until changed. New files
+start at 666 and new directories at 777. The boot volume is read-only.
+File manager copies and moves preserve modes. Shell `mv` preserves the source
+mode.
+
+The first write with mode support updates the data-volume format. Back up the
+data image before upgrading. Older builds can reject the volume or recover an
+earlier directory copy.
+
 Tasks lists process memory and state. Select a task and confirm Force close
 to close its window. The desktop process cannot be closed from Tasks.
 
@@ -102,6 +117,7 @@ From the repository root run
 python tests/boot.py
 python tests/desktop.py
 python tests/workflows.py
+python tests/permissions.py
 python tests/boot.py --quick-desktop
 python tests/boot.py --quick-clipboard
 python tests/uefi.py

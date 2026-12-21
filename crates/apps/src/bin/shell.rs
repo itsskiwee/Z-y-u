@@ -15,6 +15,7 @@ const COMMANDS: &[&[u8]] = &[
     b"help", b"clear", b"pwd", b"cd", b"ls", b"cat", b"echo", b"cp", b"mv", b"rm",
     b"grep", b"find", b"ps", b"top", b"free", b"df", b"mount", b"history", b"lspci",
     b"source", b"env", b"set", b"unset", b"shutdown", b"reboot", b"mkdir", b"rmdir", b"fsck", b"theme",
+    b"chmod", b"stat",
 ];
 
 struct Output {
@@ -180,7 +181,7 @@ impl Shell {
         let result = (|| -> Result<(), &'static [u8]> {
             match cmd {
                 b"help" => {
-                    let _ = out.add(b"help clear pwd cd ls cat echo cp mv rm\nmkdir rmdir grep find ps top free df fsck\nmount history env set NAME=value unset\nlspci source FILE pipes | output > FILE\nshutdown confirm, reboot confirm\ntheme dark|light, Tab completes\nCtrl+N opens tab, Ctrl+J splits\nCtrl+K searches history. Arrows recall/edit.\n");
+                    let _ = out.add(b"help clear pwd cd ls cat echo cp mv rm\nmkdir rmdir chmod stat grep find ps top\nfree df fsck mount history env set unset\nlspci source FILE pipes | output > FILE\nshutdown confirm, reboot confirm\ntheme dark|light, Tab completes\nCtrl+N opens tab, Ctrl+J splits\nCtrl+K searches history. Arrows recall/edit.\n");
                 }
                 b"shutdown" | b"reboot" => {
                     if arg != b"confirm" {
@@ -294,9 +295,13 @@ impl Shell {
                     let a = self.path(arg, &mut src_path).ok_or(b"Usage: cp source destination".as_slice())?;
                     let b = self.path(dest, &mut dst_path).ok_or(b"Usage: cp source destination".as_slice())?;
                     if src_path[..a].eq_ignore_ascii_case(&dst_path[..b]) { return Err(b"Source and destination are the same"); }
+                    let mode = if cmd == b"mv" {
+                        Some(user::file_mode(&src_path[..a]).map_err(|_| b"Cannot inspect source".as_slice())?)
+                    } else { None };
                     let n = user::read(&src_path[..a], &mut out.bytes).map_err(|_| b"Cannot read source".as_slice())?;
                     user::save(&dst_path[..b], &out.bytes[..n]).map_err(|_| b"Cannot write destination".as_slice())?;
                     if cmd == b"mv" {
+                        user::chmod(&dst_path[..b], mode.unwrap()).map_err(|_| b"Copied, but cannot preserve permissions".as_slice())?;
                         user::remove(&src_path[..a]).map_err(|_| b"Copied, but cannot remove source".as_slice())?;
                     }
                 }
@@ -304,6 +309,22 @@ impl Shell {
                     let mut path = [0; 37];
                     let n = self.path(arg, &mut path).ok_or(b"Invalid file name".as_slice())?;
                     user::remove(&path[..n]).map_err(|_| b"Cannot remove file".as_slice())?;
+                }
+                b"chmod" => {
+                    let target = parts.next().unwrap_or(b"");
+                    if arg.len() != 3 || !arg.iter().all(|b| (b'0'..=b'7').contains(b))
+                        || target.is_empty() || parts.next().is_some() { return Err(b"Usage: chmod 640 FILE"); }
+                    let permissions = arg.iter().fold(0u16, |mode, &b| mode * 8 + u16::from(b - b'0'));
+                    let mut path = [0; 37];
+                    let n = self.path(target, &mut path).ok_or(b"Invalid file name".as_slice())?;
+                    user::chmod(&path[..n], permissions).map_err(|_| b"Cannot change permissions".as_slice())?;
+                }
+                b"stat" => {
+                    if arg.is_empty() || parts.next().is_some() { return Err(b"Usage: stat FILE"); }
+                    let mut path = [0; 37];
+                    let n = self.path(arg, &mut path).ok_or(b"Invalid file name".as_slice())?;
+                    let permissions = user::file_mode(&path[..n]).map_err(|_| b"Cannot inspect file".as_slice())?;
+                    let _ = writeln!(out, "{permissions:03o}");
                 }
                 b"mkdir" | b"rmdir" => {
                     let mut path = [0; 37];

@@ -76,6 +76,16 @@ pub fn mkdir(name: &[u8]) -> Result<usize> {
     file(call::MKDIR, name, 0, 0)
 }
 
+/// Change the owner, group and other mode bits on a writable-volume entry.
+pub fn chmod(name: &[u8], mode: u16) -> Result<usize> {
+    file(call::CHMOD, name, usize::from(mode), 0)
+}
+
+/// Read an entry's octal mode bits.
+pub fn file_mode(name: &[u8]) -> Result<u16> {
+    file(call::FILE_MODE, name, 0, 0).map(|n| n as u16)
+}
+
 /// Read a sector from the primary boot disk. This interface is read-only.
 pub fn read_sector(lba: u32, output: &mut [u8; 512]) -> Result<usize> {
     count(invoke(call::READ_SECTOR, lba as usize, 0, output.as_mut_ptr() as usize, 0))

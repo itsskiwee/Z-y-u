@@ -70,7 +70,7 @@ fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
 }
 
 // Each directory describes fixed slots, never disk addresses supplied by media.
-// A record contains path[32], size[2], bank, kind and the data CRC32.
+// A record contains path[32], size[2], bank/mode, kind/mode and the data CRC32.
 const SLOTS: usize = 12;
 const RECORD: usize = 40;
 const FIRST: usize = 508 - SLOTS * RECORD;
@@ -82,6 +82,26 @@ fn record(directory: &Sector, i: usize) -> &[u8] {
 
 fn name(entry: &[u8]) -> &[u8] {
     entry[..32].split(|&b| b == 0).next().unwrap()
+}
+
+fn is_directory(entry: &[u8]) -> bool { entry[35] & 1 != 0 }
+
+// Records written before mode support have only a bank and kind. Preserve
+// their previous access until an entry is changed.
+fn mode(entry: &[u8]) -> u16 {
+    if entry[35] & 0x80 == 0 { 0o777 }
+    else { u16::from(entry[34] >> 1) | (u16::from(entry[35] & 6) << 6) }
+}
+
+fn set_mode(entry: &mut [u8], mode: u16) {
+    let bank = entry[34] & 1;
+    let directory = entry[35] & 1;
+    entry[34] = bank | ((mode & 0x7f) << 1) as u8;
+    entry[35] = 0x80 | directory | (((mode >> 7) & 3) << 1) as u8;
+}
+
+fn require(entry: &[u8], access: u16) -> Result<()> {
+    if mode(entry) & access == access { Ok(()) } else { Err(PERMISSION) }
 }
 
 fn valid(directory: &Sector, copy: u32) -> bool {
@@ -99,12 +119,12 @@ fn valid(directory: &Sector, copy: u32) -> bool {
         let key = name(entry);
         if !valid_path(key)
             || entry[key.len()..32].iter().any(|&b| b != 0)
-            || entry[34] > 1
-            || entry[35] > 1
-            || (entry[35] == 1 && (entry[32..34] != [0, 0] || word(&entry[36..]) != 0))
+            || (if entry[35] & 0x80 != 0 { entry[35] & 0x78 != 0 }
+                else { entry[34] > 1 || entry[35] > 1 })
+            || (is_directory(entry) && (entry[32..34] != [0, 0] || word(&entry[36..]) != 0))
             || parent(key).is_some_and(|p| !(0..SLOTS).any(|j| {
                 let dir = record(directory, j);
-                dir[35] == 1 && name(dir).eq_ignore_ascii_case(&key[..p])
+                is_directory(dir) && name(dir).eq_ignore_ascii_case(&key[..p])
             }))
             || u16::from_le_bytes([entry[32], entry[33]]) as usize > MAX_FILE
             || (0..i).any(|j| name(record(directory, j)).eq_ignore_ascii_case(key))
@@ -147,6 +167,52 @@ impl Storage {
         (0..SLOTS).find(|&i| name(record(&self.directory, i)).eq_ignore_ascii_case(key))
     }
 
+    // Check each directory on the path before looking up the final entry.
+    fn traverse(&self, key: &[u8], parent_write: bool) -> Result<()> {
+        for (end, _) in key.iter().enumerate().filter(|(_, b)| **b == b'/') {
+            let i = self.lookup(&key[..end]).ok_or(MISSING)?;
+            let entry = record(&self.directory, i);
+            if !is_directory(entry) { return Err(INVALID); }
+            let access = if parent_write && parent(key) == Some(end) { 0o300 } else { 0o100 };
+            require(entry, access)?;
+        }
+        Ok(())
+    }
+
+    fn publish(&mut self) -> Result<()> {
+        let generation = word(&self.directory[8..]).wrapping_add(1);
+        self.directory[8..12].copy_from_slice(&generation.to_le_bytes());
+        let crc = crc32(0, &self.directory[..508]);
+        self.directory[508..].copy_from_slice(&crc.to_le_bytes());
+        ata_pio::write_data(generation & 1, &self.directory)?;
+        ata_pio::flush_data()
+    }
+
+    pub fn chmod(&mut self, path: &[u8], permissions: u16) -> Result<()> {
+        if permissions > 0o777 { return Err(INVALID); }
+        let key = path.strip_prefix(b"data/").ok_or(READ_ONLY)?;
+        if !valid_path(key) { return Err(INVALID); }
+        self.mount()?;
+        self.traverse(key, false)?;
+        let i = self.lookup(key).ok_or(MISSING)?;
+        let start = FIRST + i * RECORD;
+        set_mode(&mut self.directory[start..start + RECORD], permissions);
+        self.publish()
+    }
+
+    pub fn file_mode(&mut self, path: &[u8]) -> Result<u16> {
+        let Some(key) = path.strip_prefix(b"data/") else {
+            if !valid_name(path) { return Err(MISSING); }
+            self.boot(path, &mut |_| {})?.ok_or(MISSING)?;
+            return Ok(0o555);
+        };
+        if !valid_path(key) { return Err(INVALID); }
+        self.mount()?;
+        self.traverse(key, false)?;
+        let i = self.lookup(key).ok_or(MISSING)?;
+        Ok(mode(record(&self.directory, i)))
+    }
+
     /// Write the inactive bank, flush, then publish a new directory in the
     /// other sector. A reset before publication leaves the previous copy usable.
     pub fn change(&mut self, path: &[u8], contents: Option<&[u8]>) -> Result<()> {
@@ -166,13 +232,14 @@ impl Storage {
             return Err(TOO_BIG);
         }
         self.mount()?;
-        if let Some(p) = parent(key) {
-            let dir = self.lookup(&key[..p]).ok_or(MISSING)?;
-            if record(&self.directory, dir)[35] != 1 { return Err(INVALID); }
-        }
+        self.traverse(key, contents.is_none() || self.lookup(key).is_none())?;
+        let mut permissions = if directory { 0o777 } else { 0o666 };
         if let Some(i) = self.lookup(key) {
-            let is_dir = record(&self.directory, i)[35] == 1;
+            let entry = record(&self.directory, i);
+            permissions = mode(entry);
+            let is_dir = is_directory(entry);
             if directory || (is_dir && contents.is_some()) { return Err(INVALID); }
+            if contents.is_some() { require(entry, 0o200)?; }
             if is_dir && (0..SLOTS).any(|j| {
                 let child = name(record(&self.directory, j));
                 child.len() > key.len() && child[key.len()] == b'/'
@@ -186,7 +253,7 @@ impl Storage {
         };
         let slot = FIRST + i * RECORD;
         let entry = &mut self.directory[slot..slot + RECORD];
-        let bank = entry[34] ^ 1;
+        let bank = (entry[34] & 1) ^ 1;
         entry.fill(0);
         if let Some(data) = contents {
             for (n, piece) in data.chunks(512).enumerate() {
@@ -201,14 +268,10 @@ impl Storage {
             entry[32..34].copy_from_slice(&(data.len() as u16).to_le_bytes());
             entry[34] = bank;
             entry[35] = u8::from(directory);
+            set_mode(entry, permissions);
             entry[36..].copy_from_slice(&crc32(0, data).to_le_bytes());
         }
-        let generation = word(&self.directory[8..]).wrapping_add(1);
-        self.directory[8..12].copy_from_slice(&generation.to_le_bytes());
-        let crc = crc32(0, &self.directory[..508]);
-        self.directory[508..].copy_from_slice(&crc.to_le_bytes());
-        ata_pio::write_data(generation & 1, &self.directory)?;
-        ata_pio::flush_data()
+        self.publish()
     }
 
     fn boot(&mut self, wanted: &[u8], emit: &mut dyn FnMut(&[u8])) -> Result<Option<File>> {
@@ -270,8 +333,11 @@ impl Storage {
                 let prefix = prefix.strip_suffix(b"/").unwrap_or(prefix);
                 if !prefix.is_empty() {
                     if !valid_path(prefix) { return Err(INVALID); }
+                    self.traverse(prefix, false)?;
                     let i = self.lookup(prefix).ok_or(MISSING)?;
-                    if record(&self.directory, i)[35] != 1 { return Err(INVALID); }
+                    let entry = record(&self.directory, i);
+                    if !is_directory(entry) { return Err(INVALID); }
+                    require(entry, 0o500)?;
                 }
                 for i in 0..SLOTS {
                     let entry = record(&self.directory, i);
@@ -280,7 +346,7 @@ impl Storage {
                     let dir = p.map_or(b"".as_slice(), |n| &key[..n]);
                     if key.is_empty() || !dir.eq_ignore_ascii_case(prefix) { continue; }
                     let leaf = p.map_or(key, |n| &key[n + 1..]);
-                    if entry[35] == 1 {
+                    if is_directory(entry) {
                         let mut label = [0; 33];
                         label[..leaf.len()].copy_from_slice(leaf); label[leaf.len()] = b'/';
                         emit(&label[..leaf.len() + 1]);
@@ -303,12 +369,14 @@ impl Storage {
             return Err(INVALID);
         }
         self.mount()?;
+        self.traverse(key, false)?;
         let i = self.lookup(key).ok_or(MISSING)?;
         let entry = record(&self.directory, i);
-        if entry[35] != 0 { return Err(INVALID); }
+        if is_directory(entry) { return Err(INVALID); }
+        require(entry, 0o400)?;
         let file = File {
             disk: Disk::Data,
-            lba: bank_lba(i, entry[34]),
+            lba: bank_lba(i, entry[34] & 1),
             size: u16::from_le_bytes([entry[32], entry[33]]) as usize,
         };
         let expected = word(&entry[36..]);
@@ -318,6 +386,18 @@ impl Storage {
             return Err(CORRUPT);
         }
         Ok(file)
+    }
+
+    /// Loading a program requires execute permission on writable-volume files.
+    pub fn open_exec(&mut self, path: &[u8]) -> Result<File> {
+        if let Some(key) = path.strip_prefix(b"data/") {
+            if !valid_path(key) { return Err(INVALID); }
+            self.mount()?;
+            self.traverse(key, false)?;
+            let i = self.lookup(key).ok_or(MISSING)?;
+            require(record(&self.directory, i), 0o100)?;
+        }
+        self.open(path)
     }
 
     fn visit(
@@ -428,6 +508,7 @@ pub fn command(c: &mut Console, cmd: &[u8], args: &[u8]) {
         c.write(match err {
             MISSING => b"file not found\n",
             READ_ONLY => b"read-only boot volume\n",
+            PERMISSION => b"permission denied\n",
             FULL => b"data volume full\n",
             TOO_BIG => b"too large\n",
             CORRUPT => b"invalid volume\n",

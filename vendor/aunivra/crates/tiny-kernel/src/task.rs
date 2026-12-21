@@ -434,7 +434,7 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
         #[cfg(feature = "ethernet")]
         call::NET_INIT | call::NET_TX | call::NET_RX | call::RANDOM | call::EPOCH =>
             crate::ethernet::syscall(f.eax, a, b, space),
-        call::READ | call::LIST | call::SAVE | call::REMOVE | call::MKDIR => {
+        call::READ | call::LIST | call::SAVE | call::REMOVE | call::MKDIR | call::CHMOD | call::FILE_MODE => {
             // Copy the name first. The output buffer may overlap its address.
             if b > MAX_PATH {
                 return Err(INVALID);
@@ -474,6 +474,12 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
                     fs.mkdir(path)?;
                     Ok(0)
                 }
+                call::CHMOD => {
+                    if ptr > 0o777 { return Err(INVALID); }
+                    fs.chmod(path, ptr as u16)?;
+                    Ok(0)
+                }
+                call::FILE_MODE => Ok(usize::from(fs.file_mode(path)?)),
                 _ => {
                     fs.change(path, None)?;
                     Ok(0)
@@ -514,7 +520,7 @@ fn replacement(f: &Frame, space: &Space, fs: &mut Storage, command: &mut [u8]) -
     if !name.ends_with(b".elf") || !bytes.iter().all(|b| (b' '..=b'~').contains(b)) {
         return Err(INVALID);
     }
-    fs.open(name)?;
+    fs.open_exec(name)?;
     command[..n].copy_from_slice(bytes);
     Ok(n)
 }
@@ -552,7 +558,7 @@ fn launch(slot: &mut Option<Task>, fs: &mut Storage, args: &[u8]) -> Result<()> 
     if legacy && !tail.is_empty() || !legacy && !program.ends_with(b".elf") {
         return Err(INVALID);
     }
-    let file = fs.open(program)?;
+    let file = fs.open_exec(program)?;
     let (space, frame) = Space::load(fs, file, args, legacy)?;
     let mut name = [0; 16];
     let short = program.strip_suffix(b".elf").unwrap_or(program);
