@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,17 @@ def main():
         ROOT / "target/native-kernel/x86_64-unknown-none/release/zi-native-kernel"
     )
     with tempfile.TemporaryDirectory(prefix="zi-repro-") as temporary:
+        trust = Path(temporary)
+        key, public, manifest = (trust / name for name in ("test-key.pem", "public.bin", "kernel.manifest"))
+        signer = str(ROOT / "scripts/sign-artifact.py")
+        subprocess.run([sys.executable, signer, "keygen", str(key)], check=True)
+        subprocess.run(
+            [sys.executable, signer, "sign", env["ZI_NATIVE_KERNEL"], "--key", str(key),
+             "--public-key", str(public), "--manifest", str(manifest), "--kind", "kernel",
+             "--version", "1"], check=True,
+        )
+        env.update(ZI_BOOT_PUBLIC_KEY=str(public), ZI_BOOT_MANIFEST=str(manifest),
+                   ZI_BOOT_MIN_VERSION="1", ZI_BOOT_REQUIRE_SECURE="0")
         for manifest, binary in (
             ("uefi-loader/Cargo.toml", "zi-uefi-loader"),
             ("native/loader/Cargo.toml", "zi-native-loader"),

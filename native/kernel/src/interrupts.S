@@ -1,4 +1,10 @@
 .section .text,"ax"
+.macro clear_user_access
+    cmp byte ptr [rip + native_smap_enabled], 0
+    je 991f
+    clac
+991:
+.endm
 .macro exception_no_error n
 .global exception_\n
 exception_\n:
@@ -49,6 +55,7 @@ exception_error 30
 exception_no_error 31
 
 exception_common:
+    clear_user_access
     cld
     push rax
     push rbx
@@ -76,6 +83,7 @@ exception_common:
 
 // A page fault may be recovered only by the early memory-protection probes.
 page_fault_common:
+    clear_user_access
     cld
     push rax
     push rbx
@@ -143,6 +151,7 @@ probe_execute_resume:
 
 .global native_irq0
 native_irq0:
+    clear_user_access
     cld
     push rax
     push rbx
@@ -162,6 +171,37 @@ native_irq0:
     mov rdi, rsp
     call native_timer_interrupt
     mov rsp, rax
+    jmp restore_frame
+
+// Both PS/2 IRQs use the same saved-register layout as the timer.
+.macro input_irq name, number
+.global \name
+\name:
+    clear_user_access
+    cld
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rbp
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, rsp
+    mov esi, \number
+    call native_input_interrupt
+    mov rsp, rax
+    jmp restore_frame
+.endm
+input_irq native_irq1, 1
+input_irq native_irq12, 12
 restore_frame:
     pop r15
     pop r14
@@ -182,6 +222,7 @@ restore_frame:
 
 .global native_int80
 native_int80:
+    clear_user_access
     cld
     push rax
     push rbx

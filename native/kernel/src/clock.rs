@@ -55,3 +55,4 @@ pub fn now(ticks: u64) -> u64 {
     };
     LAST.fetch_max(ns, Ordering::Relaxed).max(ns)
 }
+pub fn calibrated() -> bool { HZ.load(Ordering::Relaxed) != 0 }

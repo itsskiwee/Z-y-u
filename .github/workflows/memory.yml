@@ -1,0 +1,39 @@
+name: Memory regression
+
+on: [push, pull_request]
+
+jobs:
+  memory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Native security static analysis
+        run: |
+          for manifest in native/kernel/Cargo.toml native/security/Cargo.toml native/file-crypto/Cargo.toml; do
+            cargo clippy --manifest-path "$manifest" --lib --locked -- -A warnings -D clippy::correctness
+          done
+      - name: Native allocator and virtual memory tests
+        run: cargo test --manifest-path native/kernel/Cargo.toml --lib --locked
+      - name: Desktop memory and drawing tests
+        run: cargo test --manifest-path native/desktop/Cargo.toml --lib --locked
+      - name: Native tensor bounds tests
+        run: cargo test --manifest-path native/tensor/Cargo.toml --lib --locked
+      - name: Native GGUF host example check
+        run: cargo check --manifest-path native/tensor/Cargo.toml --example validate-gguf --locked
+      - name: Native security tests
+        run: cargo test --manifest-path native/security/Cargo.toml --lib --locked
+      - name: Native authenticated encryption tests
+        run: cargo test --manifest-path native/file-crypto/Cargo.toml --lib --locked
+      - name: Native offline update tests
+        run: python3 -m unittest discover -s tests -p test_native_update.py
+      - name: Native release inventory tests
+        run: python3 -m unittest discover -s tests -p test_native_sbom.py
+      - name: Native socket API check
+        run: cargo check --manifest-path native/network/Cargo.toml --locked
+      - name: Reproduce Llama test fixture
+        run: python3 scripts/make-native-llama-fixture.py --check
+      - name: ATLAS benchmark adapter tests
+        run: python3 -m unittest discover -s tests -p test_atlas_native_bench.py

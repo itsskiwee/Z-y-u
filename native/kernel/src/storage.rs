@@ -33,6 +33,35 @@ pub fn crc32(mut crc: u32, bytes: &[u8]) -> u32 {
 }
 
 impl<D: BlockDevice> Partition<D> {
+    /// Validate FAT32 geometry against the partition before handing it to the driver.
+    pub fn validate_fat32(&mut self) -> Result<(), Error<D::Error>> {
+        let mut boot = [0; BLOCK_SIZE];
+        self.read_blocks(0, &mut boot)?;
+        let u16_at = |at: usize| u16::from_le_bytes(boot[at..at + 2].try_into().unwrap());
+        let spc = u64::from(boot[13]);
+        let reserved = u64::from(u16_at(14));
+        let fats = u64::from(boot[16]);
+        let total = u64::from(u32_at(&boot, 32));
+        let fat_size = u64::from(u32_at(&boot, 36));
+        let root = u64::from(u32_at(&boot, 44));
+        let fsinfo = u64::from(u16_at(48));
+        if boot[510..] != [0x55, 0xaa] || u16_at(11) != 512
+            || spc == 0 || !spc.is_power_of_two() || spc > 128
+            || reserved == 0 || !(1..=2).contains(&fats) || fat_size == 0
+            || u16_at(17) != 0 || u16_at(19) != 0 || u16_at(22) != 0
+            || total == 0 || total > self.blocks
+            || (fsinfo != 0 && fsinfo != 0xffff && fsinfo >= reserved)
+        { return Err(Error::Invalid); }
+        // Values originated in at most 32-bit fields and are computed in u64.
+        let data_start = reserved + fats * fat_size;
+        let clusters = total.checked_sub(data_start).ok_or(Error::Invalid)? / spc;
+        if !(65_525..0x0fff_ffee).contains(&clusters)
+            || !(2..clusters + 2).contains(&root)
+            || fat_size * (BLOCK_SIZE as u64 / 4) < clusters + 2
+        { return Err(Error::Invalid); }
+        Ok(())
+    }
+
     pub fn discover(mut disk: D) -> Result<Self, Error<D::Error>> {
         let mut sector = [0; BLOCK_SIZE];
         disk.read_blocks(0, &mut sector).map_err(Error::Io)?;
@@ -204,6 +233,71 @@ mod tests {
                 .ok_or(())?
                 .copy_from_slice(b);
             Ok(())
+        }
+    }
+
+    struct SparseDisk { boot: [u8; BLOCK_SIZE] }
+    impl BlockDevice for SparseDisk {
+        type Error = ();
+        fn block_count(&self) -> u64 { 70_000 }
+        fn read_blocks(&mut self, lba: u64, bytes: &mut [u8]) -> Result<(), ()> {
+            if bytes.len() % BLOCK_SIZE != 0 || lba.checked_add((bytes.len() / BLOCK_SIZE) as u64)
+                .is_none_or(|end| end > self.block_count()) { return Err(()); }
+            bytes.fill(0);
+            if lba == 0 && bytes.len() >= BLOCK_SIZE { bytes[..BLOCK_SIZE].copy_from_slice(&self.boot); }
+            Ok(())
+        }
+        fn write_blocks(&mut self, _: u64, _: &[u8]) -> Result<(), ()> { Err(()) }
+    }
+    fn fat32_boot() -> [u8; BLOCK_SIZE] {
+        let mut boot = [0; BLOCK_SIZE];
+        boot[11..13].copy_from_slice(&512u16.to_le_bytes());
+        boot[13] = 1;
+        boot[14..16].copy_from_slice(&32u16.to_le_bytes());
+        boot[16] = 2;
+        boot[32..36].copy_from_slice(&70_000u32.to_le_bytes());
+        boot[36..40].copy_from_slice(&550u32.to_le_bytes());
+        boot[44..48].copy_from_slice(&2u32.to_le_bytes());
+        boot[48..50].copy_from_slice(&1u16.to_le_bytes());
+        boot[510..].copy_from_slice(&[0x55, 0xaa]);
+        boot
+    }
+
+    #[test]
+    fn fat_geometry_is_bounded_before_mount() {
+        let good = fat32_boot();
+        let mut partition = Partition::discover(SparseDisk { boot: good }).unwrap();
+        assert!(partition.validate_fat32().is_ok());
+        assert!(hardroxide_fat::Volume::mount(partition).is_ok());
+        for (offset, value) in [(13, 0), (16, 255), (36, 1), (44, 1), (48, 32)] {
+            let mut boot = good;
+            boot[offset] = value;
+            let valid = Partition::discover(SparseDisk { boot }).is_ok_and(|mut p| p.validate_fat32().is_ok());
+            assert!(!valid, "accepted corrupt field at {offset}");
+        }
+        let mut boot = good;
+        boot[32..36].copy_from_slice(&70_001u32.to_le_bytes());
+        let mut partition = Partition::discover(SparseDisk { boot }).unwrap();
+        assert!(partition.validate_fat32().is_err());
+    }
+
+    #[test]
+    fn mutated_fat_boot_sectors_do_not_panic() {
+        let mut random = 0x7654_3210u32;
+        for _ in 0..10_000 {
+            let mut boot = fat32_boot();
+            for _ in 0..4 {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                let offset = (random as usize) % BLOCK_SIZE;
+                boot[offset] ^= (random >> 16) as u8;
+            }
+            if let Ok(mut partition) = Partition::discover(SparseDisk { boot }) {
+                if partition.validate_fat32().is_ok() {
+                    let _ = hardroxide_fat::Volume::mount(partition);
+                }
+            }
         }
     }
 

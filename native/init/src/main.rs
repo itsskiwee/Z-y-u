@@ -117,16 +117,15 @@ extern "C" fn _start() -> ! {
             sys::exit(4);
         }
     }
-    if sys::send(3 - id, id * 100).is_err() {
-        sys::exit(7);
-    }
-    let message = loop {
-        match sys::receive() {
-            Ok(Some(value)) => break value,
-            Ok(None) => {}
-            Err(_) => sys::exit(9),
-        }
-        sys::yield_now();
+    // The two processes take opposite sides of a blocking exchange.
+    let message = if id == 1 {
+        let Ok(value) = sys::receive_wait() else { sys::exit(9); };
+        if sys::send(2, 100).is_err() { sys::exit(7); }
+        value
+    } else {
+        if sys::send(1, 200).is_err() { sys::exit(7); }
+        let Ok(value) = sys::receive_wait() else { sys::exit(9); };
+        value
     };
     if message != (3 - id) * 100 || unsafe { ptr::read_volatile(DEMAND) } != id {
         sys::exit(8);

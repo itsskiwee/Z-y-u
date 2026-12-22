@@ -257,9 +257,10 @@ static mut WRITER: Option<usize> = None;
 
 /// Mount an existing data volume. Probing never formats or writes.
 unsafe fn mount_disk(disk: Disk, name: &[u8]) -> bool {
-    let Some(partition) = Partition::discover(disk).ok() else {
+    let Some(mut partition) = Partition::discover(disk).ok() else {
         return false;
     };
+    if partition.validate_fat32().is_err() { return false; }
     let Some(volume) = Volume::mount(partition).ok() else {
         return false;
     };
@@ -344,6 +345,16 @@ pub unsafe fn open(process: usize, bytes: &[u8], mode: u64) -> Option<u64> {
         1 => OpenMode::ReadWrite,
         2 => OpenMode::Write,
         3 => OpenMode::Append,
+        4 => {
+            // The kernel serializes filesystem calls on the active CPU.
+            // Refuse every result except a confirmed missing destination.
+            unsafe {
+                if !matches!(volume()?.stat(path), Err(hardroxide_fat::Error::NotFound)) {
+                    return None;
+                }
+            }
+            OpenMode::Write
+        }
         _ => return None,
     };
     unsafe {
@@ -429,7 +440,9 @@ pub unsafe fn mkdir(bytes: &[u8]) -> Option<u64> {
         if any_open() {
             return None;
         }
-        volume()?.mkdir(path(bytes)?).ok()?;
+        let volume = volume()?;
+        volume.mkdir(path(bytes)?).ok()?;
+        volume.sync().ok()?;
     }
     Some(0)
 }
@@ -441,7 +454,9 @@ pub unsafe fn remove(bytes: &[u8]) -> Option<u64> {
         if any_open() {
             return None;
         }
-        volume()?.remove(path(bytes)?).ok()?;
+        let volume = volume()?;
+        volume.remove(path(bytes)?).ok()?;
+        volume.sync().ok()?;
     }
     Some(0)
 }
@@ -487,6 +502,17 @@ pub unsafe fn close_all(process: usize) {
         }
         if (&raw const WRITER).read() == Some(process) {
             (&raw mut WRITER).write(None);
+        }
+    }
+}
+
+/// Refuse shutdown while any application still holds a file handle.
+pub unsafe fn sync_for_shutdown() -> bool {
+    unsafe {
+        if any_open() { return false; }
+        match volume() {
+            Some(volume) => volume.sync().is_ok(),
+            None => true,
         }
     }
 }

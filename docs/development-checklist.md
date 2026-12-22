@@ -4,7 +4,11 @@ This tracks the 201 items in the supplied roadmap. Checked items are available w
 
 **42/201 complete, 79 partial, 80 open.**
 
-The 32-bit desktop and experimental native x86-64 kernel are separate targets. See [Feature status](../FEATURE_STATUS.md), [native kernel](native-kernel.md) and [desktop guide](desktop-guide.md) for details. QEMU tests do not establish physical hardware compatibility.
+The 32-bit desktop and experimental native x86-64 kernel are separate targets.
+The native kernel also has an opt-in graphical desktop. See [Feature status](../FEATURE_STATUS.md),
+[native kernel](native-kernel.md), [native roadmap](native-roadmap.md) and
+[desktop guide](desktop-guide.md) for details. QEMU tests do not establish
+physical hardware compatibility.
 
 ## Kernel architecture
 
@@ -223,19 +227,19 @@ Differentiator priority. 1/17 complete, 7 partial.
 - [ ] **Partial** SSE2 and AVX2 support where available — Native context switching and tensor dispatch support SSE2 and AVX2. QEMU covers both paths.
 - [ ] **Partial** SIMD-optimized mathematical routines — The tensor library provides scalar, SSE2 and AVX2 dot products.
 - [ ] **Partial** Memory-mapped model loading — The native example maps a GGUF file and streams tensor data through the filesystem.
-- [ ] **Partial** Optional native inference runtime — The native tensor library executes bounded matrix-vector products. Transformer execution remains open.
+- [ ] **Partial** Optional native inference runtime — The native tensor library runs dense Llama blocks with bounded memory.
 - [ ] **Partial** GGUF model compatibility — The tensor reader handles selected little-endian GGUF v2/v3 tensors.
-- [ ] **Partial** Quantized model support — The tensor library decodes Q4_0 and Q8_0 matrix weights.
-- [ ] Streaming inference output
-- [ ] Bounded KV cache allocation
-- [ ] Configurable inference memory limits
+- [ ] **Partial** Quantized model support — The tensor library decodes Q4_0, Q8_0, Q4_K, Q5_K and Q6_K matrix weights.
+- [x] Streaming inference output
+- [x] Bounded KV cache allocation
+- [x] Configurable inference memory limits
 - [ ] Model loading and unloading
 - [ ] **Partial** Local inference API — The native tensor library exposes a streaming matrix-vector API.
-- [ ] Inference performance monitoring
+- [x] Inference performance monitoring
 - [ ] Distributed inference research
 - [ ] Optional GPU acceleration
 - [ ] Optional NPU acceleration
-- [ ] ATLAS benchmarking integration
+- [ ] **Partial** ATLAS benchmarking integration — Native measurements have a local report adapter with matched-run comparisons. External ingestion remains unverified.
 
 ## Engineering and verification
 

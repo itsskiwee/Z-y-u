@@ -9,11 +9,16 @@ See [Feature status](FEATURE_STATUS.md) for the requested roadmap and the
 current implementation limits. The [desktop guide](docs/desktop-guide.md) lists
 shortcuts and file workflows.
 
-An [experimental native x86-64 kernel](docs/native-kernel.md) also boots
-from UEFI and runs isolated native applications over serial. The desktop
-continues to use the 32-bit kernel. The
+The [experimental native x86-64 kernel](docs/native-kernel.md) boots from UEFI
+and supports an opt-in graphical desktop. Build it with
+`.\scripts\build-native.ps1 -Desktop`. The default desktop uses the 32-bit
+kernel. The [six-phase native roadmap](docs/native-roadmap.md) tracks progress
+and remaining work. The
 [development checklist](docs/development-checklist.md) tracks all 201 items
 and their remaining scope.
+
+The [security coverage checklist](docs/security-coverage.md) records native
+protections, verification commands and remaining production requirements.
 
 ## Run
 
@@ -59,6 +64,8 @@ For the native kernel and example, run
 python tests/native.py --app
 .\scripts\build-native.ps1 -InferenceExample
 python tests/native_storage.py --inference
+.\scripts\build-native.ps1 -TransformerExample
+python tests/native_storage.py --transformer
 .\scripts\build-native.ps1
 ```
 

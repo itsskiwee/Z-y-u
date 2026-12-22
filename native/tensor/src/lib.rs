@@ -1,6 +1,9 @@
 //! Bounded, streaming access to selected GGUF tensors and matrix-vector products.
 #![no_std]
 
+pub mod decoder;
+pub mod tokenizer;
+
 #[cfg(test)]
 extern crate std;
 
@@ -39,6 +42,9 @@ pub enum Kind {
     F16,
     Q4_0,
     Q8_0,
+    Q4K,
+    Q5K,
+    Q6K,
 }
 impl Kind {
     fn layout(self) -> (u64, u64) {
@@ -47,6 +53,9 @@ impl Kind {
             Self::F16 => (1, 2),
             Self::Q4_0 => (32, 18),
             Self::Q8_0 => (32, 34),
+            Self::Q4K => (256, 144),
+            Self::Q5K => (256, 176),
+            Self::Q6K => (256, 210),
         }
     }
     fn from_code(code: u32) -> Result<Self, Error> {
@@ -55,6 +64,9 @@ impl Kind {
             1 => Ok(Self::F16),
             2 => Ok(Self::Q4_0),
             8 => Ok(Self::Q8_0),
+            12 => Ok(Self::Q4K),
+            13 => Ok(Self::Q5K),
+            14 => Ok(Self::Q6K),
             _ => Err(Error::Unsupported),
         }
     }
@@ -292,6 +304,97 @@ fn half(bits: u16) -> f32 {
     f32::from_bits(sign | magnitude)
 }
 
+fn decode_block(kind: Kind, bytes: &[u8], values: &mut [f32; 256]) {
+    match kind {
+        Kind::F32 => values[0] = f32::from_le_bytes(bytes[..4].try_into().unwrap()),
+        Kind::F16 => values[0] = half(u16::from_le_bytes([bytes[0], bytes[1]])),
+        Kind::Q4_0 => {
+            let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
+            for i in 0..16 {
+                values[i] = scale * f32::from((bytes[i + 2] & 15) as i8 - 8);
+                values[i + 16] = scale * f32::from((bytes[i + 2] >> 4) as i8 - 8);
+            }
+        }
+        Kind::Q8_0 => {
+            let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
+            for i in 0..32 {
+                values[i] = scale * f32::from(bytes[i + 2] as i8);
+            }
+        }
+        Kind::Q4K | Kind::Q5K => {
+            let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
+            let minimum = half(u16::from_le_bytes([bytes[2], bytes[3]]));
+            let scales = &bytes[4..16];
+            let (high, low) = if kind == Kind::Q5K {
+                (&bytes[16..48], &bytes[48..])
+            } else {
+                (&[][..], &bytes[16..])
+            };
+            for group in 0..8 {
+                let (s, m) = if group < 4 {
+                    (scales[group] & 63, scales[group + 4] & 63)
+                } else {
+                    ((scales[group + 4] & 15) | ((scales[group - 4] >> 6) << 4),
+                     (scales[group + 4] >> 4) | ((scales[group] >> 6) << 4))
+                };
+                for lane in 0..32 {
+                    let packed = low[(group / 2) * 32 + lane];
+                    let mut q = (packed >> (4 * (group % 2))) & 15;
+                    if !high.is_empty() { q |= ((high[lane] >> group) & 1) << 4; }
+                    values[group * 32 + lane] = scale * f32::from(s) * f32::from(q)
+                        - minimum * f32::from(m);
+                }
+            }
+        }
+        Kind::Q6K => {
+            let scale = half(u16::from_le_bytes([bytes[208], bytes[209]]));
+            for (i, value) in values.iter_mut().enumerate() {
+                let half_index = i / 128;
+                let group = (i % 128) / 32;
+                let lane = i % 32;
+                let low = bytes[half_index * 64 + (group % 2) * 32 + lane];
+                let high = bytes[128 + half_index * 32 + lane];
+                let q = ((low >> (4 * (group / 2))) & 15) | (((high >> (2 * group)) & 3) << 4);
+                let subscale = bytes[192 + i / 16] as i8;
+                *value = scale * f32::from(subscale) * (f32::from(q) - 32.0);
+            }
+        }
+    }
+}
+
+/// Decode one row of a matrix, or the contents of a rank-one tensor.
+pub fn read_row<R: ReadAt>(
+    source: &mut R, tensor: &Tensor, row: usize, output: &mut [f32],
+) -> Result<(), Error> {
+    if !(1..=2).contains(&tensor.rank) || tensor.dimensions[0] != output.len() as u64
+        || row as u64 >= if tensor.rank == 1 { 1 } else { tensor.dimensions[1] }
+    { return Err(Error::Shape); }
+    let (block, size) = tensor.kind.layout();
+    if tensor.dimensions[0] % block != 0 { return Err(Error::Shape); }
+    let blocks = tensor.dimensions[0] / block;
+    let row_bytes = blocks.checked_mul(size).ok_or(Error::Overflow)?;
+    let total = row_bytes.checked_mul(if tensor.rank == 1 { 1 } else { tensor.dimensions[1] })
+        .ok_or(Error::Overflow)?;
+    if total != tensor.bytes || tensor.offset.checked_add(total).ok_or(Error::Overflow)? > source.len() {
+        return Err(Error::Invalid);
+    }
+    let start = tensor.offset + row as u64 * row_bytes;
+    let mut packed = [0u8; 1020];
+    let mut values = [0.0; 256];
+    let mut index = 0usize;
+    while index < blocks as usize {
+        let count = (blocks as usize - index).min(packed.len() / size as usize);
+        source.read_at(start + index as u64 * size, &mut packed[..count * size as usize])?;
+        for bytes in packed[..count * size as usize].chunks_exact(size as usize) {
+            decode_block(tensor.kind, bytes, &mut values);
+            let at = index * block as usize;
+            output[at..at + block as usize].copy_from_slice(&values[..block as usize]);
+            index += 1;
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Scalar,
@@ -420,7 +523,7 @@ pub fn matvec<R: ReadAt>(
         _ => Backend::Scalar,
     };
     let mut packed = [0; 1020];
-    let mut values = [0.0; 32];
+    let mut values = [0.0; 256];
     for (row, result) in output.iter_mut().enumerate() {
         let mut sum = 0.0;
         let mut index = 0usize;
@@ -431,26 +534,7 @@ pub fn matvec<R: ReadAt>(
             for bytes in packed[..count * size as usize].chunks_exact(size as usize) {
                 let start = index * block as usize;
                 let n = block as usize;
-                match tensor.kind {
-                    Kind::F32 => {
-                        values[0] =
-                            f32::from_le_bytes(bytes[..4].try_into().map_err(|_| Error::Invalid)?)
-                    }
-                    Kind::F16 => values[0] = half(u16::from_le_bytes([bytes[0], bytes[1]])),
-                    Kind::Q4_0 => {
-                        let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
-                        for i in 0..16 {
-                            values[i] = scale * f32::from((bytes[i + 2] & 15) as i8 - 8);
-                            values[i + 16] = scale * f32::from((bytes[i + 2] >> 4) as i8 - 8);
-                        }
-                    }
-                    Kind::Q8_0 => {
-                        let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
-                        for i in 0..32 {
-                            values[i] = scale * f32::from(bytes[i + 2] as i8);
-                        }
-                    }
-                }
+                decode_block(tensor.kind, bytes, &mut values);
                 sum += dot(&values[..n], &input[start..start + n], backend);
                 index += 1;
             }
@@ -465,6 +549,36 @@ mod tests {
     use super::*;
 
     const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/native-q4.gguf");
+
+    #[test]
+    fn k_quant_matches_upstream_ggml() {
+        // Generated with the pinned upstream C dequantizers by
+        // scripts/make-native-kquant-reference.py.
+        let reference = include_bytes!("../../../tests/fixtures/native-kquant-reference.bin");
+        let mut offset = 0;
+        for (code, kind, size) in [(12, Kind::Q4K, 144), (13, Kind::Q5K, 176), (14, Kind::Q6K, 210)] {
+            assert_eq!(Kind::from_code(code), Ok(kind));
+            for _ in 0..2 {
+                let block = &reference[offset..offset + size];
+                offset += size;
+                let expected = &reference[offset..offset + 256 * 4];
+                offset += 256 * 4;
+                let mut decoded = [0.0; 256];
+                let tensor = Tensor { kind, dimensions: [256, 1, 1, 1], rank: 2, offset: 0, bytes: size as u64 };
+                read_row(&mut Bytes(block), &tensor, 0, &mut decoded).unwrap();
+                let mut expected_sum = 0.0;
+                for (value, bytes) in decoded.iter().zip(expected.chunks_exact(4)) {
+                    let reference = f32::from_le_bytes(bytes.try_into().unwrap());
+                    assert_eq!(*value, reference);
+                    expected_sum += reference;
+                }
+                let mut output = [0.0];
+                matvec(&mut Bytes(block), &tensor, &[1.0; 256], &mut output, best_backend()).unwrap();
+                assert_eq!(output[0], expected_sum);
+            }
+        }
+        assert_eq!(offset, reference.len());
+    }
 
     #[test]
     fn quantized_matrix_and_backends() {

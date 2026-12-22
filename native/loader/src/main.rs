@@ -8,6 +8,10 @@ use core::{arch::asm, mem, panic::PanicInfo, ptr};
 use protocol::{BootInfo, MAGIC, VERSION};
 
 const KERNEL: &[u8] = include_bytes!(env!("ZI_NATIVE_KERNEL"));
+const BOOT_KEY: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/boot-key.bin"));
+const MANIFEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/boot-manifest.bin"));
+const REQUIRE_SECURE_BOOT: bool = matches!(env!("ZI_BOOT_REQUIRE_SECURE").as_bytes(), b"1");
+fn minimum_version() -> u64 { env!("ZI_BOOT_MIN_VERSION").parse().unwrap_or(u64::MAX) }
 const PAGE: usize = 4096;
 const ERROR: usize = 1 << 63;
 const MAP_BYTES: usize = 64 * 1024;
@@ -34,11 +38,103 @@ struct SystemTable {
     error: usize,
     runtime: usize,
     boot: *const BootServices,
+    table_count: usize,
+    tables: *const ConfigurationTable,
 }
 #[repr(C)]
 struct BootServices {
     header: Header,
-    functions: [usize; 27],
+    functions: [usize; 38],
+}
+
+const RNG_GUID: Guid = Guid { a: 0x3152bca5, b: 0xeade, c: 0x433d,
+    d: [0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44] };
+#[repr(C)]
+struct RngProtocol { get_info: usize, get_rng: usize }
+type LocateProtocol = unsafe extern "efiapi" fn(*const Guid, *mut (), *mut *mut ()) -> usize;
+type GetRng = unsafe extern "efiapi" fn(*mut RngProtocol, *const Guid, usize, *mut u8) -> usize;
+
+unsafe fn entropy(boot: *const BootServices) -> Option<[u8; 40]> {
+    let mut bytes = [0u8; 40];
+    if unsafe { (*boot).header.size } >= (mem::size_of::<Header>() + 38 * mem::size_of::<usize>()) as u32 {
+        let address = unsafe { (*boot).functions[37] };
+        if address != 0 {
+            let locate: LocateProtocol = unsafe { mem::transmute(address) };
+            let mut protocol: *mut () = ptr::null_mut();
+            if unsafe { locate(&RNG_GUID, ptr::null_mut(), &mut protocol) } == 0 && !protocol.is_null() {
+                let rng = protocol.cast::<RngProtocol>();
+                let address = unsafe { (*rng).get_rng };
+                if address != 0 {
+                    let get: GetRng = unsafe { mem::transmute(address) };
+                    if unsafe { get(rng, ptr::null(), bytes.len(), bytes.as_mut_ptr()) } == 0
+                        && bytes.iter().any(|&b| b != 0) { return Some(bytes); }
+                }
+            }
+        }
+    }
+    if core::arch::x86_64::__cpuid(1).ecx & (1 << 30) == 0 { return None; }
+    let mut previous = None;
+    for chunk in bytes.chunks_exact_mut(8) {
+        let mut word: u64 = 0;
+        let mut ok = 0u8;
+        for _ in 0..10 {
+            unsafe { asm!("rdrand {word}", "setc {ok}", word=out(reg) word, ok=out(reg_byte) ok, options(nostack)); }
+            if ok != 0 && previous != Some(word) { break; }
+            ok = 0;
+        }
+        if ok == 0 { zi_native_security::accounts::clear_secret(&mut bytes); return None; }
+        previous = Some(word);
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    Some(bytes)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Guid { a: u32, b: u16, c: u16, d: [u8; 8] }
+#[repr(C)]
+struct ConfigurationTable { guid: Guid, address: usize }
+const ACPI_20: Guid = Guid { a: 0x8868e871, b: 0xe4f1, c: 0x11d3,
+    d: [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81] };
+const ACPI_10: Guid = Guid { a: 0xeb9d2d30, b: 0x2d88, c: 0x11d3,
+    d: [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d] };
+
+unsafe fn acpi_rsdp(system: *const SystemTable) -> u64 {
+    let (count, tables) = unsafe { ((*system).table_count, (*system).tables) };
+    if count > 256 || tables.is_null() { return 0; }
+    let mut fallback = 0;
+    for i in 0..count {
+        let entry = unsafe { &*tables.add(i) };
+        if entry.guid == ACPI_20 && entry.address != 0 { return entry.address as u64; }
+        if entry.guid == ACPI_10 { fallback = entry.address as u64; }
+    }
+    fallback
+}
+const GLOBAL_VARIABLE: Guid = Guid {
+    a: 0x8be4df61, b: 0x93ca, c: 0x11d2, d: [0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c],
+};
+type GetVariable = unsafe extern "efiapi" fn(*const u16, *const Guid, *mut u32, *mut usize, *mut u8) -> usize;
+
+// Production images require firmware Secure Boot in user mode.
+unsafe fn secure_boot_enabled(system: *const SystemTable) -> bool {
+    let runtime = unsafe { (*system).runtime };
+    if runtime == 0 { return false; }
+    let header = runtime as *const Header;
+    if unsafe { (*header).signature } != 0x5652_4553_544e_5552
+        || unsafe { (*header).size } < (mem::size_of::<Header>() + 7 * mem::size_of::<usize>()) as u32 {
+        return false;
+    }
+    let address = unsafe { (runtime as *const u8).add(mem::size_of::<Header>() + 6 * mem::size_of::<usize>()).cast::<usize>().read() };
+    if address == 0 { return false; }
+    let get: GetVariable = unsafe { mem::transmute(address) };
+    let secure = [83u16, 101, 99, 117, 114, 101, 66, 111, 111, 116, 0];
+    let setup = [83u16, 101, 116, 117, 112, 77, 111, 100, 101, 0];
+    for (name, expected) in [(secure.as_ptr(), 1u8), (setup.as_ptr(), 0u8)] {
+        let (mut size, mut value, mut attributes) = (1usize, 0u8, 0u32);
+        let status = unsafe { get(name, &GLOBAL_VARIABLE, &mut attributes, &mut size, &mut value) };
+        if status != 0 || size != 1 || value != expected { return false; }
+    }
+    true
 }
 type Allocate = unsafe extern "efiapi" fn(u32, u32, usize, *mut u64) -> usize;
 type GetMap =
@@ -239,6 +335,45 @@ unsafe fn allocate(alloc: Allocate, pages: usize) -> Option<usize> {
     }
 }
 
+/// Select a 2 MiB aligned kernel location from conventional memory below 4 GiB.
+unsafe fn randomized_base(alloc: Allocate, get_map: GetMap, map: usize, pages: usize, random: u64) -> Option<usize> {
+    const ALIGN: u64 = 2 * 1024 * 1024;
+    let (mut bytes, mut key, mut stride, mut version) = (MAP_BYTES, 0, 0, 0);
+    if unsafe { get_map(&mut bytes, map as *mut u8, &mut key, &mut stride, &mut version) } != 0
+        || bytes > MAP_BYTES || stride < mem::size_of::<protocol::MemoryDescriptor>() || bytes % stride != 0 {
+        return None;
+    }
+    let size = (pages as u64).checked_mul(PAGE as u64)?;
+    let slots = |d: protocol::MemoryDescriptor| -> Option<(u64, u64)> {
+        if d.kind != 7 || d.attributes & (1 << 63) != 0 { return None; }
+        let first = d.physical.max(0x100_0000).checked_add(ALIGN - 1)? & !(ALIGN - 1);
+        let end = d.physical.checked_add(d.pages.checked_mul(PAGE as u64)?)?.min(0x1_0000_0000);
+        let last = end.checked_sub(size)?;
+        if first > last { return None; }
+        Some((first, (last - first) / ALIGN + 1))
+    };
+    let descriptor = |offset: usize| unsafe {
+        ptr::read_unaligned((map as *const u8).add(offset).cast::<protocol::MemoryDescriptor>())
+    };
+    let mut total = 0u64;
+    for off in (0..bytes).step_by(stride) {
+        if let Some((_, n)) = slots(descriptor(off)) { total = total.checked_add(n)?; }
+    }
+    if total == 0 { return None; }
+    let mut index = random % total;
+    for off in (0..bytes).step_by(stride) {
+        if let Some((first, n)) = slots(descriptor(off)) {
+            if index < n {
+                let mut address = first + index * ALIGN;
+                // AllocateAddress, EfiLoaderData.
+                return (unsafe { alloc(2, 2, pages, &mut address) } == 0).then_some(address as usize);
+            }
+            index -= n;
+        }
+    }
+    None
+}
+
 unsafe fn enter(entry: usize, stack_top: usize, info: usize) -> ! {
     unsafe {
         asm!("cli", "mov rsp, rcx", "xor rbp, rbp", "call rax", "2: hlt", "jmp 2b",
@@ -249,13 +384,34 @@ unsafe fn enter(entry: usize, stack_top: usize, info: usize) -> ! {
 #[unsafe(no_mangle)]
 unsafe extern "efiapi" fn efi_main(image: usize, system: *const SystemTable) -> usize {
     serial(b"ZIYOU native loader: starting\n");
+    // Read the embedded trust data at runtime. LTO can otherwise substitute
+    // constants into verification code and leave an unused manifest in the PE.
+    let mut manifest = [0u8; zi_native_security::MANIFEST_BYTES];
+    let mut key = [0u8; 32];
+    for (i, byte) in manifest.iter_mut().enumerate() {
+        *byte = unsafe { ptr::read_volatile(MANIFEST.as_ptr().add(i)) };
+    }
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = unsafe { ptr::read_volatile(BOOT_KEY.as_ptr().add(i)) };
+    }
+    if !zi_native_security::verify_artifact(KERNEL, &manifest, &key,
+        zi_native_security::KERNEL, minimum_version()) {
+        serial(b"ZIYOU native loader: kernel authentication failed\n");
+        return ERROR | 26;
+    }
+    serial(b"ZIYOU native loader: kernel signature verified\n");
     if system.is_null() || unsafe { (*system).header.signature } != 0x5453_5953_2049_4249 {
         return ERROR | 2;
+    }
+    if REQUIRE_SECURE_BOOT && !unsafe { secure_boot_enabled(system) } {
+        serial(b"ZIYOU native loader: firmware Secure Boot required\n");
+        return ERROR | 26;
     }
     let boot = unsafe { (*system).boot };
     if boot.is_null() || unsafe { (*boot).header.signature } != 0x5652_4553_544f_4f42 {
         return ERROR | 2;
     }
+    let acpi_rsdp = unsafe { acpi_rsdp(system) };
     let (alloc, get_map, exit): (Allocate, GetMap, Exit) = unsafe {
         (
             mem::transmute((*boot).functions[2]),
@@ -267,12 +423,27 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const SystemTable) -> 
         serial(b"invalid native ELF\n");
         return ERROR | 2;
     };
-    let Some(base) = (unsafe { allocate(alloc, elf.size / PAGE) }) else {
-        return ERROR | 9;
-    };
     let Some(map) = (unsafe { allocate(alloc, MAP_BYTES / PAGE) }) else {
         return ERROR | 9;
     };
+    let material = unsafe { entropy(boot) };
+    let has_entropy = material.is_some();
+    let mut material = material.unwrap_or([0; 40]);
+    let mut seed = [0u8; 32];
+    seed.copy_from_slice(&material[..32]);
+    let choice = u64::from_le_bytes(material[32..].try_into().unwrap());
+    zi_native_security::accounts::clear_secret(&mut material);
+    let random_base = if has_entropy { unsafe { randomized_base(alloc, get_map, map, elf.size / PAGE, choice) } } else { None };
+    if REQUIRE_SECURE_BOOT && (!has_entropy || random_base.is_none()) {
+        zi_native_security::accounts::clear_secret(&mut seed);
+        serial(b"ZIYOU native loader: trusted entropy and randomized kernel required\n");
+        return ERROR | 26;
+    }
+    let Some(base) = random_base.or_else(|| unsafe { allocate(alloc, elf.size / PAGE) }) else {
+        return ERROR | 9;
+    };
+    serial(if random_base.is_some() { b"ZIYOU native loader: kernel randomized\n" }
+        else { b"ZIYOU native loader: development fixed kernel placement\n" });
     let Some(info) = (unsafe { allocate(alloc, 1) }) else {
         return ERROR | 9;
     };
@@ -313,9 +484,14 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const SystemTable) -> 
                 kernel_bytes: elf.size as u64,
                 stack_guard: stack as u64,
                 stack_bytes: (9 * PAGE) as u64,
+                flags: if has_entropy { protocol::HAS_ENTROPY } else { 0 }
+                    | if random_base.is_some() { protocol::RANDOMIZED_KERNEL } else { 0 },
+                entropy: seed,
+                acpi_rsdp,
             });
         }
         if unsafe { exit(image, key) } == 0 {
+            zi_native_security::accounts::clear_secret(&mut seed);
             unsafe {
                 enter(base + elf.entry, stack + 9 * PAGE, info);
             }

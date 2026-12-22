@@ -7,11 +7,20 @@ license = "GPL-3.0-only"
 [dependencies]
 ziy-native-sdk = { path = "../sdk" }
 zi-native-tensor = { path = "../tensor", optional = true }
+zi-native-network = { path = "../network", optional = true }
 
 [features]
 fault-test = []
+region-fault-test = []
+oom-test = []
 storage-test = []
+crypto-test = ["ziy-native-sdk/file-crypto"]
+syscall-fuzz = []
+syscall-policy-test = []
 inference-test = ["dep:zi-native-tensor"]
+transformer-test = ["dep:zi-native-tensor"]
+real-model-test = ["dep:zi-native-tensor"]
+network-test = ["dep:zi-native-network"]
 
 [workspace]
 

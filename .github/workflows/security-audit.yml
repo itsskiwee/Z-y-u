@@ -1,0 +1,23 @@
+name: Dependency security audit
+
+on: [push, pull_request]
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit native lockfiles
+        run: |
+          # Native kernel and loader builds enforce Dalek's serial backend.
+          # RUSTSEC-2026-0620 affects the AVX-512 backend of the locked version.
+          cargo audit --file native/kernel/Cargo.lock --no-yanked --ignore RUSTSEC-2026-0620
+          for name in loader init desktop example security file-crypto network tensor; do
+            cargo audit --file "native/$name/Cargo.lock" --no-fetch --no-yanked --ignore RUSTSEC-2026-0620
+          done
+      - name: Report legacy workspace advisories
+        continue-on-error: true
+        run: cargo audit --file Cargo.lock --no-fetch --no-yanked

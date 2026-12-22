@@ -1,0 +1,4 @@
+# QEMU user-mode networking. Only the test echo server is reachable.
+gateway 10.0.2.2
+tcp 10.0.2.2 18080
+udp 10.0.2.2 18080

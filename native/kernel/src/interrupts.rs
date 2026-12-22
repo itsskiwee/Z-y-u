@@ -56,6 +56,8 @@ static mut IDT: [Gate; 256] = [Gate::EMPTY; 256];
 unsafe extern "C" {
     static exception_vectors: [usize; 32];
     fn native_irq0();
+    fn native_irq1();
+    fn native_irq12();
     fn native_int80();
 }
 
@@ -99,6 +101,8 @@ pub unsafe fn install(ring0_stack: u64, emergency_stack: u64) {
         (*idt.add(8)).ist = 1;
         idt.add(32)
             .write(Gate::interrupt(native_irq0 as *const () as usize));
+        idt.add(33).write(Gate::interrupt(native_irq1 as *const () as usize));
+        idt.add(44).write(Gate::interrupt(native_irq12 as *const () as usize));
         let mut syscall = Gate::interrupt(native_int80 as *const () as usize);
         syscall.flags = 0xee; // callable from ring 3
         idt.add(128).write(syscall);
@@ -123,6 +127,12 @@ pub unsafe fn install(ring0_stack: u64, emergency_stack: u64) {
     ] {
         out(port, value);
     }
+}
+
+/// Unmask the PS/2 keyboard, cascade and auxiliary interrupts after setup.
+pub fn enable_input() {
+    out(0xa1, 0xef);
+    out(0x21, 0xf8);
 }
 
 /// Channel 0 in one-shot mode. One wakeup covers the whole idle interval.

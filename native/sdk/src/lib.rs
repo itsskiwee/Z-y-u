@@ -5,6 +5,59 @@
 mod abi;
 pub use abi::*;
 
+/// Request a storage-synchronized ACPI power-off. Returns only on failure.
+pub fn power_off() -> Result<(), ()> {
+    result(call(POWER_OFF, 0, 0))
+}
+
+#[cfg(feature = "file-crypto")]
+pub mod file_crypto;
+
+#[cfg(feature = "network")]
+pub fn network_init() -> Result<[u8; 6], ()> {
+    let mut mac = [0; 6];
+    result(call(NETWORK_INIT, mac.as_mut_ptr() as u64, 0))?;
+    Ok(mac)
+}
+#[cfg(feature = "network")]
+pub fn network_transmit(frame: &[u8]) -> Result<(), ()> {
+    if !(14..=NETWORK_FRAME_BYTES).contains(&frame.len()) { return Err(()); }
+    let n = call(NETWORK_TRANSMIT, frame.as_ptr() as u64, frame.len() as u64);
+    if n == frame.len() as i64 { Ok(()) } else { Err(()) }
+}
+#[cfg(feature = "network")]
+pub fn network_receive(frame: &mut [u8; NETWORK_FRAME_BYTES]) -> Result<usize, ()> {
+    let n = call(NETWORK_RECEIVE, frame.as_mut_ptr() as u64, frame.len() as u64);
+    if n >= 0 && n as usize <= frame.len() { Ok(n as usize) } else { Err(()) }
+}
+
+/// Fill a buffer from the kernel CSPRNG. Returns an error if boot entropy was unavailable.
+pub fn random(bytes: &mut [u8]) -> Result<(), ()> {
+    for chunk in bytes.chunks_mut(256) {
+        let result = call(RANDOM_BYTES, chunk.as_mut_ptr() as u64, chunk.len() as u64);
+        if result != chunk.len() as i64 { bytes.fill(0); return Err(()); }
+    }
+    Ok(())
+}
+
+/// Read an audit record when the process has audit permission.
+pub fn audit_record(sequence: u64) -> Result<AuditRecord, ()> {
+    let mut record = AuditRecord::default();
+    result(call(AUDIT_READ, sequence, &mut record as *mut _ as u64))?;
+    Ok(record)
+}
+pub fn audit_next_sequence() -> Result<u64, ()> {
+    u64::try_from(call(AUDIT_READ, 0, 0)).map_err(|_| ())
+}
+pub fn session_info() -> Result<SessionInfo, ()> {
+    let mut info = SessionInfo::default();
+    result(call(SESSION_INFO, &mut info as *mut _ as u64, 0))?;
+    Ok(info)
+}
+/// Lock the session until its owner authenticates again.
+pub fn session_lock() -> Result<(), ()> { result(call(SESSION_CONTROL, 0, 0)) }
+pub fn session_logout() -> Result<(), ()> { result(call(SESSION_CONTROL, 1, 0)) }
+
 /// The interrupt preserves all registers except RAX. Negative values indicate errors.
 #[inline]
 fn call(number: u64, a: u64, b: u64) -> i64 {
@@ -37,6 +90,8 @@ pub enum OpenMode {
     ReadWrite = 1,
     Write = 2,
     Append = 3,
+    /// Create a new file and fail if any entry already exists.
+    CreateNew = 4,
 }
 
 impl File {
@@ -98,6 +153,40 @@ pub fn create_directory(path: &str) -> Result<(), ()> {
 pub fn remove_path(path: &str) -> Result<(), ()> {
     result(call(REMOVE_PATH, path.as_ptr() as u64, path.len() as u64))
 }
+
+/// Copy a file in bounded chunks without replacing an existing destination.
+/// The source and destination are opened in turn while FAT32 has an exclusive
+/// writer. A failed copy removes the newly created destination where possible.
+pub fn copy_file(source: &str, destination: &str) -> Result<(), ()> {
+    let file = File::open(source, OpenMode::Read)?;
+    let size = file.size()?;
+    file.close()?;
+    File::open(destination, OpenMode::CreateNew)?.close()?;
+    let copied = (|| {
+        let mut offset = 0u32;
+        let mut buffer = [0u8; MAX_FILE_TRANSFER];
+        while offset < size {
+            let mut input = File::open(source, OpenMode::Read)?;
+            input.seek(offset)?;
+            let limit = (size - offset).min(MAX_FILE_TRANSFER as u32) as usize;
+            let n = input.read(&mut buffer[..limit])?;
+            input.close()?;
+            if n == 0 { return Err(()); }
+            let mut output = File::open(destination, OpenMode::Append)?;
+            let mut written = 0;
+            while written < n {
+                let count = output.write(&buffer[written..n])?;
+                if count == 0 { return Err(()); }
+                written += count;
+            }
+            output.close()?;
+            offset += n as u32;
+        }
+        Ok(())
+    })();
+    if copied.is_err() { let _ = remove_path(destination); }
+    copied
+}
 /// Read one directory entry by index. Use "/" for the volume root.
 pub fn directory_entry(path: &str, index: u64, out: &mut DirectoryEntry) -> Result<bool, ()> {
     match call4(
@@ -149,6 +238,13 @@ pub fn try_join_thread(id: u64) -> Result<Option<u64>, ()> {
         _ => Err(()),
     }
 }
+/// Wait for the additional userspace thread and return its exit status.
+pub fn join_thread(id: u64) -> Result<u64, ()> {
+    match call(THREAD_WAIT, id, 0) {
+        n if n > 0 => Ok(n as u64 - 1),
+        _ => Err(()),
+    }
+}
 pub fn yield_now() {
     call(YIELD, 0, 0);
 }
@@ -167,6 +263,12 @@ pub fn memory_info() -> (u32, u32) {
     let packed = call(MEMORY_INFO, 0, 0) as u64;
     (packed as u32, (packed >> 32) as u32)
 }
+/// Snapshot the calling process's committed-page allocation counters.
+pub fn memory_profile() -> Result<MemoryProfile, ()> {
+    let mut profile = MemoryProfile::default();
+    result(call(MEMORY_PROFILE, &mut profile as *mut _ as u64, 0))?;
+    Ok(profile)
+}
 /// Set a process-local limit within the kernel's fixed maximum.
 pub fn set_memory_limit(pages: u32) -> Result<(), ()> {
     result(call(MEMORY_LIMIT, u64::from(pages), 0))
@@ -175,6 +277,59 @@ pub fn set_memory_limit(pages: u32) -> Result<(), ()> {
 pub fn memory_events() -> u64 {
     call(MEMORY_EVENTS, 0, 0) as u64
 }
+
+/// Initialize VGA-compatible graphics and the PS/2 input queue.
+pub fn video_init() -> Result<(), ()> {
+    result(call(VIDEO_INIT, 0, 0))
+}
+
+/// Present a rectangle from a complete four-plane 640×480 frame.
+pub fn video_present(frame: &[u8], bounds: (u16, u16, u16, u16)) -> Result<(), ()> {
+    let (left, top, right, bottom) = bounds;
+    if frame.len() != VIDEO_BYTES || left >= right || right as usize > VIDEO_WIDTH
+        || top >= bottom || bottom as usize > VIDEO_HEIGHT
+    {
+        return Err(());
+    }
+    let start = u64::from(left) | (u64::from(top) << 16);
+    let end = u64::from(right) | (u64::from(bottom) << 16);
+    result(call3(VIDEO_PRESENT, frame.as_ptr() as u64, start, end))
+}
+
+/// Set a VGA palette entry using 8-bit RGB components.
+pub fn video_palette(index: u8, rgb: (u8, u8, u8)) -> Result<(), ()> {
+    if index >= 16 { return Err(()); }
+    let (r, g, b) = rgb;
+    result(call(VIDEO_PALETTE, u64::from(index),
+        (u64::from(r) << 16) | (u64::from(g) << 8) | u64::from(b)))
+}
+
+/// Poll one translated key, or return None when the queue is empty.
+pub fn poll_key() -> Option<u8> {
+    let key = call(KEY_POLL, 0, 0) as u8;
+    (key != 0).then_some(key)
+}
+
+/// Pointer position and button mask, packed as x:10, y:9, buttons:3.
+pub fn pointer() -> (u16, u16, u8) {
+    let value = call(POINTER, 0, 0) as u64;
+    ((value & 1023) as u16, ((value >> 10) & 511) as u16, ((value >> 19) & 7) as u8)
+}
+
+/// RTC time encoded as HH:MM:SS in three bytes.
+pub fn clock_time() -> u32 { call(CLOCK_TIME, 0, 0) as u32 }
+
+/// Suspend this thread for 1–1000 milliseconds.
+pub fn sleep(milliseconds: u64) -> Result<(), ()> {
+    result(call(SLEEP, milliseconds, 0))
+}
+
+/// Wait for input activity or a timeout of 1–1000 milliseconds.
+pub fn wait_input(milliseconds: u64) -> Result<(), ()> {
+    result(call(WAIT_INPUT, milliseconds, 0))
+}
+
+pub fn free_pages() -> u64 { call(FREE_PAGES, 0, 0) as u64 }
 
 /// Send one bounded message to another native process.
 pub fn send(process: u64, value: u64) -> Result<(), ()> {
@@ -192,6 +347,11 @@ pub fn receive() -> Result<Option<u64>, ()> {
         n if n >= 0 => Ok(Some(n as u64)),
         _ => Err(()),
     }
+}
+/// Wait for a message from the other native process. Returns an error if it exits.
+pub fn receive_wait() -> Result<u64, ()> {
+    let value = call(RECEIVE_WAIT, 0, 0);
+    if value >= 0 { Ok(value as u64) } else { Err(()) }
 }
 
 pub fn write(bytes: &[u8]) -> Result<usize, ()> {
@@ -227,6 +387,30 @@ pub unsafe fn unmap(address: *mut u8, pages: usize) -> Result<(), ()> {
     } else {
         Err(())
     }
+}
+
+/// Reserve a demand-zero virtual region. A null hint selects an available
+/// address. Flags combine MAP_READ with MAP_WRITE or MAP_EXECUTE.
+pub fn map_region(hint: *mut u8, pages: usize, flags: u64) -> Option<*mut u8> {
+    let address = call3(MAP_REGION, hint as u64, pages as u64, flags);
+    (address > 0).then_some(address as *mut u8)
+}
+
+/// Release a subrange of one region.
+///
+/// # Safety
+/// No references or pointers into the released pages may be used afterward.
+pub unsafe fn unmap_region(address: *mut u8, pages: usize) -> Result<(), ()> {
+    result(call(UNMAP_REGION, address as u64, pages as u64))
+}
+
+/// Change permissions on a subrange of one region. Writable executable pages
+/// are rejected.
+///
+/// # Safety
+/// The caller must ensure existing references remain valid for the new access.
+pub unsafe fn protect_region(address: *mut u8, pages: usize, flags: u64) -> Result<(), ()> {
+    result(call3(PROTECT_REGION, address as u64, pages as u64, flags))
 }
 
 pub fn exit(status: u64) -> ! {

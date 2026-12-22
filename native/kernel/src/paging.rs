@@ -5,6 +5,7 @@ const PAGE: usize = 4096;
 const LARGE: usize = 2 * 1024 * 1024;
 const NX: u64 = 1 << 63;
 const COW: u64 = 1 << 9; // software-owned PTE bit
+const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 const SPLITS: usize = 8;
 pub const USER_BASE: u64 = zi_native_kernel::elf::USER_BASE;
 pub const USER_DEMAND: u64 = USER_BASE + 0x10_0000;
@@ -308,6 +309,9 @@ pub unsafe fn file_page(index: usize, address: u64, physical: u64) -> bool {
 }
 
 pub fn user_executable(index: usize, address: u64) -> bool {
+    if (zi_native_kernel::abi::REGION_START..zi_native_kernel::abi::REGION_END).contains(&address) {
+        return general_entry(index, address).is_some_and(|p| p & 5 == 5 && p & NX == 0);
+    }
     let Some(offset) = address.checked_sub(USER_BASE) else {
         return false;
     };
@@ -341,6 +345,10 @@ pub unsafe fn thread_stack(index: usize, physical: Option<u64>) -> bool {
 }
 
 pub fn user_page(index: usize, address: u64) -> Option<u64> {
+    if (zi_native_kernel::abi::REGION_START..zi_native_kernel::abi::REGION_END).contains(&address) {
+        let pte = general_entry(index, address)?;
+        return (pte & 5 == 5).then_some(pte & ADDRESS);
+    }
     let offset = address.checked_sub(USER_BASE)?;
     if offset >= 512 * 4096 {
         return None;
@@ -351,6 +359,9 @@ pub fn user_page(index: usize, address: u64) -> Option<u64> {
 
 /// Check the user and write bits before copying data into a user buffer.
 pub fn user_writable(index: usize, address: u64) -> bool {
+    if (zi_native_kernel::abi::REGION_START..zi_native_kernel::abi::REGION_END).contains(&address) {
+        return general_entry(index, address).is_some_and(|p| p & 7 == 7);
+    }
     let Some(offset) = address.checked_sub(USER_BASE) else {
         return false;
     };
@@ -359,6 +370,82 @@ pub fn user_writable(index: usize, address: u64) -> bool {
     }
     let pte = unsafe { (*user_tables(index)).pages[(offset / 4096) as usize] };
     pte & 7 == 7
+}
+
+/// Locate a general mapping's leaf entry. Page-table pages are identity mapped.
+fn general_pte(index: usize, address: u64) -> Option<*mut u64> {
+    use zi_native_kernel::abi::{REGION_END, REGION_START};
+    if !(REGION_START..REGION_END).contains(&address) { return None; }
+    let offset = address - USER_BASE;
+    let directory = (offset / LARGE as u64) as usize;
+    let leaf = ((offset / PAGE as u64) % 512) as usize;
+    unsafe {
+        let pde = (*user_tables(index)).directory[directory];
+        if pde & 1 == 0 { return None; }
+        Some((pde & ADDRESS) as *mut u64).map(|table| table.add(leaf))
+    }
+}
+fn general_entry(index: usize, address: u64) -> Option<u64> {
+    Some(unsafe { general_pte(index, address)?.read() })
+}
+fn general_flags(flags: u64) -> u64 {
+    let write = flags & zi_native_kernel::abi::MAP_WRITE != 0;
+    let execute = flags & zi_native_kernel::abi::MAP_EXECUTE != 0;
+    5 | if write { 2 } else { 0 } | if execute { 0 } else { NX }
+}
+
+/// Install a demand-committed page, allocating a leaf table only when needed.
+pub unsafe fn map_general(
+    index: usize, address: u64, physical: u64, flags: u64, allocate_table: impl FnOnce() -> Option<u64>,
+) -> bool {
+    use zi_native_kernel::abi::{REGION_END, REGION_START};
+    if !(REGION_START..REGION_END).contains(&address) || (address | physical) & 4095 != 0 { return false; }
+    unsafe {
+        let offset = address - USER_BASE;
+        let directory = (offset / LARGE as u64) as usize;
+        let pde = &raw mut (*user_tables(index)).directory[directory];
+        if pde.read() & 1 == 0 {
+            let Some(table) = allocate_table() else { return false; };
+            ptr::write_bytes(table as *mut u8, 0, PAGE);
+            pde.write(table | 7);
+        }
+        let Some(pte) = general_pte(index, address) else { return false; };
+        if pte.read() != 0 { return false; }
+        pte.write(physical | general_flags(flags));
+        asm!("invlpg [{}]", in(reg) address, options(nostack));
+    }
+    true
+}
+
+/// Change an existing general page's permissions, or remove it and return its frame.
+pub unsafe fn update_general(index: usize, address: u64, flags: Option<u64>) -> Option<u64> {
+    unsafe {
+        let pte = general_pte(index, address)?;
+        let old = pte.read();
+        if old & 1 == 0 { return None; }
+        let physical = old & ADDRESS;
+        pte.write(flags.map_or(0, |f| physical | general_flags(f)));
+        asm!("invlpg [{}]", in(reg) address, options(nostack));
+        Some(physical)
+    }
+}
+
+/// Detach an empty leaf table. The caller releases the returned frame.
+pub unsafe fn take_empty_general_table(index: usize, address: u64) -> Option<u64> {
+    use zi_native_kernel::abi::{REGION_END, REGION_START};
+    if !(REGION_START..REGION_END).contains(&address) { return None; }
+    unsafe {
+        let dir = ((address - USER_BASE) / LARGE as u64) as usize;
+        let pde = &raw mut (*user_tables(index)).directory[dir];
+        let value = pde.read();
+        if value & 1 == 0 { return None; }
+        let table = value & ADDRESS;
+        if (0..512).any(|i| (table as *const u64).add(i).read() != 0) { return None; }
+        pde.write(0);
+        // Flush page-walk caches before returning the table to the allocator.
+        activate(Some(index));
+        Some(table)
+    }
 }
 
 /// Call only after switching away from this address space.

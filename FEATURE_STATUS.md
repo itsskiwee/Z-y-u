@@ -5,7 +5,9 @@ This checklist records the requested features for the current build. **Implement
 The tables describe the 32-bit desktop and identify native capabilities where
 relevant. The separate [native x86-64 kernel](docs/native-kernel.md) adds
 isolated ELF processes, preemptive scheduling, limited userspace threading,
-page protection, demand paging, FAT32 storage and a streaming tensor library.
+page protection, demand paging, FAT32 storage, an opt-in graphical desktop and
+bounded Llama inference. The [six-phase native roadmap](docs/native-roadmap.md)
+records the scope and remaining work.
 The [201-item checklist](docs/development-checklist.md) records the combined
 scope and remaining work. Hardware drivers have been tested in QEMU.
 
@@ -195,11 +197,11 @@ scope and remaining work. Hardware drivers have been tested in QEMU.
 
 | Feature | Priority | Status | Scope |
 | --- | --- | --- | --- |
-| CPU-based inference runtime | P1 | Partial | Bounded streaming matrix-vector execution is available. Transformer execution remains open. |
+| CPU-based inference runtime | P1 | Partial | Dense unscaled Llama decoding, attention, normalization and bounded KV caching are available for supported GGUF tensors. |
 | GGUF model support | P1 | Partial | Selected little-endian v2/v3 tensors are supported. |
-| Quantized model execution | P1 | Partial | Q4_0 and Q8_0 matrix-vector products are supported. |
+| Quantized model execution | P1 | Partial | Native Q4_0, Q8_0, Q4_K, Q5_K and Q6_K matrix weights are supported. |
 | Memory-mapped model loading | P1 | Partial | Native read-only file mapping and streamed tensor reads are exercised in QEMU. |
-| Local inference API | P1 | Partial | A native Rust tensor API provides matrix-vector execution. |
+| Local inference API | P1 | Partial | The native Rust API supports bounded decoding and streaming generation. Real-model compatibility remains unverified. |
 | AI model manager | P1 | Missing |  |
 | AVX/AVX2 acceleration | P1 | Partial | QEMU exercises AVX context switching and the AVX2 tensor backend. Physical hardware remains unverified. |
 | Runtime hardware capability detection | P1 | Implemented | Tensor dispatch checks CPU features and OS vector state. |
@@ -212,7 +214,7 @@ scope and remaining work. Hardware drivers have been tested in QEMU.
 | AI workload-aware process scheduling | P2 | Missing |  |
 | Native embedding engine | P2 | Missing |  |
 | Local AI agent runtime | P2 | Missing |  |
-| Inference benchmarking utilities | P2 | Missing | ATLAS integration remains open. |
+| Inference benchmarking utilities | P2 | Partial | Native benchmark exports and a local ATLAS report adapter support matched-run comparisons. |
 | Energy-aware inference | P2 | Missing |  |
 
 ## 11. Installation, maintenance and recovery
@@ -224,11 +226,11 @@ scope and remaining work. Hardware drivers have been tested in QEMU.
 | USB installation | P1 | Missing |  |
 | Graphical or CLI installer | P1 | Missing |  |
 | Automatic hardware detection | P1 | Partial | PCI enumeration is available. |
-| System update mechanism | P1 | Missing |  |
-| Recovery mode | P1 | Missing | Editor draft recovery is available. |
-| Crash dumps | P1 | Missing | Serial fault reports are available. |
+| System update mechanism | P1 | Partial | A host tool stages verified signed ISOs. In-guest installation remains open. |
+| Recovery mode | P1 | Partial | An administrator-only native recovery image supports reading and copying to new files. Automated repair remains open. |
+| Crash dumps | P1 | Partial | Native fault reports are available over serial. Persistent dump storage remains open. |
 | System diagnostics | P1 | Partial | Shell provides memory, PCI and filesystem checks. |
-| Update rollback | P1 | Missing |  |
+| Update rollback | P1 | Partial | The host updater can select the last confirmed image. Hardware-protected rollback remains open. |
 | System snapshots | P2 | Missing |  |
 | Live USB environment | P2 | Missing |  |
 | Automated hardware compatibility testing | P2 | Partial | Fixed QEMU configurations have automated boot tests. |

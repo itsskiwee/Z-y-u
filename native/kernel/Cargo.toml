@@ -7,9 +7,19 @@ build = "build.rs"
 
 [features]
 crash-test = []
+desktop = ["storage-app"]
+storage-app = []
+authenticated = ["desktop"]
+recovery = ["authenticated"]
+stack-protector = []
+canary-test = ["stack-protector"]
+network = []
 
 [dependencies]
 hardroxide-fat = { version = "=3.0.0", default-features = false }
+zi-native-security = { path = "../security" }
+rand_chacha = { version = "=0.3.1", default-features = false }
+rand_core = { version = "=0.6.4", default-features = false }
 
 [workspace]
 

@@ -617,6 +617,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbkdf2"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
+dependencies = [
+ "digest",
+ "hmac",
+]
+
+[[package]]
 name = "pkcs1"
 version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1089,9 +1099,9 @@ dependencies = [
 
 [[package]]
 name = "zeroize"
-version = "1.9.2"
+version = "1.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
+checksum = "b97154e67e32c85465826e8bcc1c59429aaaf107c1e4a9e53c8d8ccd5eff88d0"
 
 [[package]]
 name = "zi-apps"
@@ -1150,6 +1160,20 @@ name = "zi-native-kernel"
 version = "0.1.0"
 dependencies = [
  "hardroxide-fat",
+ "rand_chacha",
+ "rand_core",
+ "zi-native-security",
+]
+
+[[package]]
+name = "zi-native-security"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "pbkdf2",
+ "sha2",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]

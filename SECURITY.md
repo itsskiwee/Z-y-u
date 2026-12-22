@@ -10,7 +10,8 @@ observed impact. Avoid posting exploit details, credentials or private data
 in public issues. Maintainers can coordinate a fix and disclosure through the
 private report.
 
-The desktop and native kernel are experimental. The current limitations,
-including the absence of system-wide user accounts and signed updates, are
-documented in [FEATURE_STATUS.md](FEATURE_STATUS.md) and
-[the native kernel guide](docs/native-kernel.md).
+The desktop and native kernel are experimental. The native authenticated desktop
+supports provisioned accounts and signed kernel images. The default i686 build
+does not share those protections. Offline signed ISO staging is available.
+In-guest updates and hardware-protected rollback remain unfinished. See [Security coverage](docs/security-coverage.md)
+and [the native kernel guide](docs/native-kernel.md).
