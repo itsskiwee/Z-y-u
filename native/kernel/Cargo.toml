@@ -1,0 +1,20 @@
+[package]
+name = "zi-native-kernel"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+build = "build.rs"
+
+[features]
+crash-test = []
+
+[dependencies]
+hardroxide-fat = { version = "=3.0.0", default-features = false }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

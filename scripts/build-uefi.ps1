@@ -10,8 +10,9 @@ try {
         if ($LASTEXITCODE) { throw 'BIOS build failed' }
     }
     Remove-Item Env:ZI_BOOT_IMAGE -ErrorAction SilentlyContinue
-    & cargo +1.99.0-x86_64-pc-windows-gnu build --manifest-path uefi-loader/Cargo.toml `
-        --target x86_64-unknown-uefi --target-dir uefi-loader/target --release --locked
+    & cargo +1.99.0-x86_64-pc-windows-gnu rustc --manifest-path uefi-loader/Cargo.toml `
+        --target x86_64-unknown-uefi --target-dir uefi-loader/target --release --locked `
+        -- '-C' 'link-arg=/timestamp:0' '-C' 'link-arg=/debug:none'
     if ($LASTEXITCODE) { throw 'UEFI loader build failed' }
     & python scripts/pack-uefi.py
     if ($LASTEXITCODE) { throw 'Hybrid disk creation failed' }

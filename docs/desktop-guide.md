@@ -33,6 +33,20 @@ indicator. Its CPU value estimates activity from scheduler idle ticks. RAM
 shows the used share of the application page pool. The clipboard panel is
 available from quick settings.
 
+Open Clock with F3 for the calendar. Use the arrow keys or the on-screen
+buttons to change months and T to return to today.
+
+Open Settings with F4, then select More. Press S to choose applications
+to open at the next desktop start. Press B to export or import desktop
+preferences and startup selections. The backup is stored on the data volume
+as `zi-settings-backup`. Import asks for confirmation.
+
+On the main Settings page, press H for hardware information or L for the
+system log. The hardware page lists the CPU name, free memory and PCI functions
+on bus zero. The log shows the most recent 64 boot, process start, exit and
+fault events. Use the arrow keys to page through either view. The desktop
+also warns when memory is low or at least ten of the twelve data slots are used.
+
 Super+L sets a local passphrase on first use. The lock protects the current
 desktop session. Boot authentication and protection against offline disk
 access remain unimplemented.
@@ -44,6 +58,11 @@ between folders. Backspace goes to the parent. Right-click a file for actions.
 The keyboard also supports N for a file, F for a folder, R for rename, B for a
 bulk prefix rename, Z for ZIP creation, T for Trash, U for undo, and H for
 system-file visibility. Space marks files for a batch operation.
+
+Press S to cycle sorting, / to filter names and Esc to clear the filter.
+Press P for the selected file's properties. In the text editor, Ctrl+F finds
+text and Ctrl+R replaces all matches. Tab moves between the find and
+replacement fields.
 
 Open Places from the bottom of Files or press V for recent files and K for
 bookmarks. Press A in a data folder to bookmark it. In Places, press D to

@@ -160,6 +160,12 @@ group 0.13.0 (MIT/Apache-2.0)
   https://github.com/zkcrypto/group
   LICENSE-APACHE [954f335b8baf5e1a]
   LICENSE-MIT [30fefc3a7d6a0041]
+hardroxide-fat 3.0.0 (MIT OR Apache-2.0)
+  https://github.com/jwkunz/Hardroxide
+  License file not included in the published package.
+hardroxide-mmio 3.0.0 (MIT OR Apache-2.0)
+  https://github.com/jwkunz/Hardroxide
+  License file not included in the published package.
 hash32 0.3.1 (MIT OR Apache-2.0)
   https://github.com/japaric/hash32
   LICENSE-APACHE [954f335b8baf5e1a]

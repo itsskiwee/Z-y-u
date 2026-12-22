@@ -196,4 +196,22 @@ mod tests {
         let mut body = Body::new(false, None, true).unwrap();
         assert!(body.push(b"2\r\nabX").is_err());
     }
+
+    #[test]
+    fn mutated_chunked_responses_stay_bounded() {
+        let valid = b"4\r\n<p>x\r\n4\r\n</p>\r\n0\r\n\r\n";
+        let mut random = 0x9a13_2468u32;
+        for _ in 0..10_000 {
+            let mut bytes = *valid;
+            for _ in 0..3 {
+                random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+                bytes[random as usize % valid.len()] ^= (random >> 16) as u8;
+            }
+            let mut body = Body::new(true, None, true).unwrap();
+            for byte in &bytes {
+                if body.push(core::slice::from_ref(byte)).is_err() { break; }
+            }
+            if let Ok((output, _)) = body.finish() { assert!(output.len() <= DISPLAY_LIMIT); }
+        }
+    }
 }

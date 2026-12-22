@@ -191,4 +191,19 @@ mod tests {
         b[40] = 0x82;
         assert!(Volume::parse(&b, 0, u32::MAX).is_err());
     }
+
+    #[test]
+    fn mutated_boot_sectors_are_bounded() {
+        let mut original = [0; 512];
+        assert!(fixture(0, &mut original));
+        let mut random = 0x1234_5678u32;
+        for _ in 0..10_000 {
+            let mut bytes = original;
+            for _ in 0..4 {
+                random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+                bytes[random as usize % 90] ^= (random >> 16) as u8;
+            }
+            let _ = Volume::parse(&bytes, 0, u32::MAX);
+        }
+    }
 }

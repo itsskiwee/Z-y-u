@@ -413,6 +413,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hardroxide-fat"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2bc69f7e32cdf9f7c5c4e3b15f0a8aa95e8a1a45d95186a311b42be55371644"
+dependencies = [
+ "hardroxide-mmio",
+ "thiserror",
+]
+
+[[package]]
+name = "hardroxide-mmio"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59e46b0d60af9f081a7ea012e9641b5be1ac276728012f18675aca445fb4e842"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1084,6 +1103,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "zi-benchmarks"
+version = "0.1.0"
+dependencies = [
+ "zi-apps",
+ "zi-browser",
+ "zi-native-kernel",
+]
+
+[[package]]
 name = "zi-browser"
 version = "0.1.0"
 dependencies = [
@@ -1115,6 +1143,13 @@ dependencies = [
  "sha2",
  "subtle",
  "zi-ui",
+]
+
+[[package]]
+name = "zi-native-kernel"
+version = "0.1.0"
+dependencies = [
+ "hardroxide-fat",
 ]
 
 [[package]]

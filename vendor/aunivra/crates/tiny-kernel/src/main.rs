@@ -26,6 +26,8 @@ mod kernel_heap;
 #[cfg(feature = "programs")]
 mod pci;
 mod timer;
+#[cfg(feature = "programs")]
+mod event_log;
 #[cfg(feature = "graphics")]
 mod vga;
 #[cfg(feature = "graphics")]
@@ -231,6 +233,10 @@ impl Console {
             #[cfg(feature = "graphics")]
             0x1f if self.ctrl != 0 => return Some(19), // Ctrl+S
             #[cfg(feature = "graphics")]
+            0x21 if self.ctrl != 0 => return Some(6), // Ctrl+F
+            #[cfg(feature = "graphics")]
+            0x13 if self.ctrl != 0 => return Some(18), // Ctrl+R
+            #[cfg(feature = "graphics")]
             0x26 if self.ctrl != 0 => return Some(12), // Ctrl+L
             #[cfg(feature = "graphics")]
             0x24 if self.ctrl != 0 => return Some(0x8a), // Ctrl+K
@@ -411,6 +417,11 @@ pub extern "C" fn _start(bios: u32, _end: usize, _low: usize) -> ! {
     }
     interrupts::install();
     timer::initialize();
+    #[cfg(feature = "programs")]
+    {
+        event_log::initialize();
+        event_log::record(aunivra_tiny_abi::LOG_BOOT, bios, [0; 16]);
+    }
     unsafe { asm!("sti", options(nomem, nostack)) };
     #[cfg(feature = "init")]
     files::command(&mut console, b"run", b"desktop.elf");

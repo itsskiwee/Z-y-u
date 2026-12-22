@@ -2,12 +2,13 @@ use aunivra_tiny_abi::{key as shortcut, user::{self, Args}};
 use zi_apps::file_store::{Name, Trash, disk};
 use zi_apps::archive;
 use zi_apps::places::{self, Places};
+use zi_apps::text;
 use zi_ui::*;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Location { Root, Data, Trash }
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { List, New, NewDir, Rename, Bulk, ZipName, Archive, Transfer, Edit, View, Menu, Delete, Recover, Places, Storage }
+enum Mode { List, New, NewDir, Rename, Bulk, ZipName, Archive, Transfer, Edit, View, Menu, Delete, Recover, Places, Storage, Properties, Filter, Find, Replace }
 #[derive(Clone, Copy)]
 enum Undo { None, Rename(Name, Name), RenameDir(Name, Name), Restore(usize), Trash(Name), Created(Name) }
 
@@ -31,6 +32,10 @@ struct Files {
     copied: [Name; 12], copied_len: usize, cut: bool, transfer: Option<Transfer>,
     places: Places, places_ready: bool, bookmarks: bool, place_selected: usize,
     usage: [Usage; 12], usage_len: usize, usage_first: usize,
+    sort: u8, filter: [u8; 32], filter_len: usize,
+    query: [u8; 32], query_len: usize, replacement: [u8; 32], replacement_len: usize,
+    replace_focus: bool, search_return: Mode,
+    property_mode: Option<u16>, property_size: Option<usize>,
 }
 
 impl Files {
@@ -43,7 +48,10 @@ impl Files {
             archive_count: 0, archive_selected: 0, archive_first: 0,
             copied: [Name::EMPTY; 12], copied_len: 0, cut: false, transfer: None,
             places: Places::new(), places_ready: true, bookmarks: false, place_selected: 0,
-            usage: [Usage::EMPTY; 12], usage_len: 0, usage_first: 0 }
+            usage: [Usage::EMPTY; 12], usage_len: 0, usage_first: 0,
+            sort: 0, filter: [0;32], filter_len: 0, query: [0;32], query_len: 0,
+            replacement: [0;32], replacement_len: 0, replace_focus: false, search_return: Mode::Edit,
+            property_mode: None, property_size: None }
     }
     fn load_places(&mut self) {
         let mut bytes = [0; places::BYTES];
@@ -187,7 +195,98 @@ impl Files {
                 self.len = written;
             }
         }
+        self.sort_listing();
         self.selected = 0; self.first = 0; self.marked = 0; self.last_click = None;
+    }
+    fn sort_listing(&mut self) {
+        let original = self.names;
+        let mut entries = [(0usize, 0usize); 64];
+        let mut count = 0;
+        let mut start = 0;
+        while start < self.len && count < entries.len() {
+            let len = original[start..self.len].iter().position(|&b| b == b'\n').unwrap_or(self.len-start);
+            let name = &original[start..start+len];
+            let matches = self.filter_len == 0 || name.windows(self.filter_len)
+                .any(|w| w.eq_ignore_ascii_case(&self.filter[..self.filter_len]));
+            if len != 0 && matches { entries[count] = (start, len); count += 1; }
+            start += len + 1;
+        }
+        if self.sort != 0 {
+            fn extension(s: &[u8]) -> &[u8] {
+                s.iter().rposition(|&c| c == b'.').map_or(b"".as_slice(), |n| &s[n+1..])
+            }
+            let key = |e: (usize, usize)| &original[e.0..e.0+e.1];
+            entries[..count].sort_unstable_by(|&a, &b| {
+                let (a, b) = (key(a), key(b));
+                let dir_order = b.ends_with(b"/").cmp(&a.ends_with(b"/"));
+                let type_order = if self.sort == 2 {
+                    extension(a).iter().map(u8::to_ascii_lowercase).cmp(extension(b).iter().map(u8::to_ascii_lowercase))
+                } else { core::cmp::Ordering::Equal };
+                dir_order.then(type_order).then_with(|| a.iter().map(u8::to_ascii_lowercase).cmp(b.iter().map(u8::to_ascii_lowercase)))
+            });
+        }
+        self.len = 0;
+        for &(start, len) in &entries[..count] {
+            if self.len + len + 1 > self.names.len() { break; }
+            self.names[self.len..self.len+len].copy_from_slice(&original[start..start+len]);
+            self.len += len; self.names[self.len] = b'\n'; self.len += 1;
+        }
+    }
+    fn start_filter(&mut self) {
+        self.field[..self.filter_len].copy_from_slice(&self.filter[..self.filter_len]);
+        self.field_len = self.filter_len; self.mode = Mode::Filter; self.status = b"";
+    }
+    fn apply_filter(&mut self) {
+        self.filter[..self.field_len].copy_from_slice(&self.field[..self.field_len]);
+        self.filter_len = self.field_len; self.mode = Mode::List;
+        self.status = if self.filter_len == 0 { b"Filter cleared" } else { b"Filter active. Esc clears." };
+        self.refresh();
+    }
+    fn show_properties(&mut self) {
+        let Some(name) = self.selected_name() else { return; };
+        self.is_dir = self.selected_is_dir(); self.current = name;
+        let (path, n) = match self.location() {
+            Location::Data => name.path(),
+            Location::Trash => match disk::trash_slot(name) { Ok(i) => Trash::slot(i).path(), Err(e) => { self.status = e; return; } },
+            Location::Root => { let mut path = [0;37]; path[..name.bytes().len()].copy_from_slice(name.bytes()); (path, name.bytes().len()) }
+        };
+        self.property_mode = user::file_mode(&path[..n]).ok();
+        self.property_size = if self.is_dir { None } else { user::read(&path[..n], &mut [0;4096]).ok() };
+        self.mode = Mode::Properties; self.status = b"";
+    }
+    fn start_search(&mut self, replace: bool) {
+        self.search_return = self.mode; self.replace_focus = false;
+        self.mode = if replace { Mode::Replace } else { Mode::Find }; self.status = b"";
+    }
+    fn search_key(&mut self, key: u8) {
+        match key {
+            27 => { self.mode = self.search_return; self.status = b""; }
+            9 if self.mode == Mode::Replace => self.replace_focus = !self.replace_focus,
+            b'\n' => {
+                if self.query_len == 0 { self.status = b"Enter text to find"; return; }
+                if self.mode == Mode::Find {
+                    let found = text::find_next(&self.body[..self.body_len], &self.query[..self.query_len], self.cursor);
+                    self.mode = self.search_return; self.all = false;
+                    if let Some(pos) = found { self.cursor = pos + self.query_len; self.status = b"Match found"; }
+                    else { self.status = b"No match"; }
+                } else {
+                    let mut output = [0;4096];
+                    let Some((len, count)) = text::replace_all(&self.body[..self.body_len], &self.query[..self.query_len],
+                        &self.replacement[..self.replacement_len], &mut output) else { self.status = b"Result exceeds file limit"; return; };
+                    self.mode = self.search_return;
+                    if count == 0 { self.status = b"No match"; return; }
+                    self.body[..len].copy_from_slice(&output[..len]); self.body_len = len;
+                    self.cursor = 0; self.all = false; self.autosave(); self.status = b"Matches replaced";
+                }
+            }
+            _ => {
+                let (field, len) = if self.mode == Mode::Replace && self.replace_focus {
+                    (&mut self.replacement, &mut self.replacement_len)
+                } else { (&mut self.query, &mut self.query_len) };
+                if key == 8 { *len = len.saturating_sub(1); }
+                else if (32..=126).contains(&key) && *len < field.len() { field[*len] = key; *len += 1; }
+            }
+        }
     }
     fn names(&self) -> impl Iterator<Item = &[u8]> {
         self.names[..self.len].split(|&b| b == b'\n').filter(|n| !n.is_empty())
@@ -198,12 +297,13 @@ impl Files {
         if self.location() == Location::Data { self.dirs[self.tab].join(raw) } else { Name::from_path(raw) }
     }
     fn go(&mut self, loc: Location) {
+        self.filter_len = 0;
         self.tabs[self.tab] = loc; self.dirs[self.tab] = Name::EMPTY;
         self.mode = Mode::List; self.status = b""; self.refresh();
     }
     fn go_parent(&mut self) {
         let dir = self.dirs[self.tab];
-        if !dir.empty() { self.dirs[self.tab] = dir.parent().unwrap_or(Name::EMPTY); self.refresh(); }
+        if !dir.empty() { self.filter_len = 0; self.dirs[self.tab] = dir.parent().unwrap_or(Name::EMPTY); self.refresh(); }
     }
     fn breadcrumb(&mut self, x: u16) {
         if self.location() != Location::Data { return; }
@@ -306,7 +406,7 @@ impl Files {
         if self.location() == Location::Root && raw == b"data/" { self.go(Location::Data); return; }
         if self.location() == Location::Data && raw.ends_with(b"/") {
             if let Some(dir) = self.dirs[self.tab].join(&raw[..raw.len()-1]) {
-                self.dirs[self.tab] = dir; self.status = b""; self.refresh();
+                self.filter_len = 0; self.dirs[self.tab] = dir; self.status = b""; self.refresh();
             }
             return;
         }
@@ -533,15 +633,16 @@ impl Files {
             (Location::Data, 6) => self.copy_selection(true),
             (Location::Data, 7) => self.start_transfer(self.dirs[self.tab]),
             (Location::Data, 8) | (Location::Root, 2) => self.open_terminal(),
+            (Location::Data, 9) | (Location::Root, 3) | (Location::Trash, 3) => self.show_properties(),
             _ => {}
         }
     }
     fn menu_labels(&self) -> &'static [&'static [u8]] {
         match self.location() {
             Location::Data => &[b"Open", b"Rename", b"Copy path", b"Move to Trash", b"Compress to ZIP",
-                b"Copy files", b"Cut files", b"Paste files", b"Open terminal here"],
-            Location::Root => &[b"Open", b"Copy path", b"Open terminal here"],
-            Location::Trash => &[b"View", b"Restore", b"Delete permanently"],
+                b"Copy files", b"Cut files", b"Paste files", b"Open terminal here", b"Properties"],
+            Location::Root => &[b"Open", b"Copy path", b"Open terminal here", b"Properties"],
+            Location::Trash => &[b"View", b"Restore", b"Delete permanently", b"Properties"],
         }
     }
     fn key(&mut self, key: u8) {
@@ -563,6 +664,14 @@ impl Files {
                 b'k' | b'K' => self.show_places(true),
                 b'a' | b'A' => { self.show_places(true); self.bookmark_folder(); }
                 b'i' | b'I' => self.show_storage(),
+                b'p' | b'P' => self.show_properties(),
+                b'/' => self.start_filter(),
+                b's' | b'S' => {
+                    self.sort = (self.sort + 1) % 3;
+                    self.status = match self.sort { 1 => b"Sorted by name", 2 => b"Sorted by type", _ => b"Storage order" };
+                    self.refresh();
+                }
+                27 if self.filter_len != 0 => { self.filter_len = 0; self.status = b"Filter cleared"; self.refresh(); }
                 b'e' | b'E' => self.open_terminal(),
                 b' ' if self.location() == Location::Data && self.selected < 16 => self.marked ^= 1 << self.selected,
                 shortcut::SELECT_ALL if self.location() == Location::Data => self.marked = (1u16 << self.names().count().min(12)) - 1,
@@ -587,9 +696,22 @@ impl Files {
                 }
                 _ => {}
             },
+            Mode::Filter => match key {
+                27 => { self.mode = Mode::List; self.status = b""; }
+                b'\n' => self.apply_filter(),
+                8 => self.field_len = self.field_len.saturating_sub(1),
+                b if (32..=126).contains(&b) && self.field_len < self.field.len() => {
+                    self.field[self.field_len] = b; self.field_len += 1;
+                }
+                _ => {}
+            },
+            Mode::Find | Mode::Replace => self.search_key(key),
+            Mode::Properties => if key == 27 || key == b'\n' { self.mode = Mode::List; },
             Mode::Edit | Mode::View => match key {
                 27 => { self.mode = Mode::List; self.refresh(); }
                 19 if self.mode == Mode::Edit => self.save(),
+                6 => self.start_search(false),
+                18 if self.mode == Mode::Edit => self.start_search(true),
                 shortcut::SELECT_ALL => self.all = true,
                 shortcut::COPY | shortcut::CUT if self.all => {
                     copy_text(&self.body[..self.body_len]);
@@ -727,10 +849,11 @@ impl Files {
                     for (i, label) in labels.iter().enumerate() { c.text(105, self.menu_y + 3 + i as u16 * 22, BLACK, label); }
                 }
             }
-            Mode::New | Mode::NewDir | Mode::Rename | Mode::Bulk | Mode::ZipName => {
+            Mode::New | Mode::NewDir | Mode::Rename | Mode::Bulk | Mode::ZipName | Mode::Filter => {
                 c.text(10, 10, BLACK, match self.mode {
                     Mode::New => b"New file name", Mode::NewDir => b"New folder name",
                     Mode::Rename => if self.is_dir { b"Rename folder" } else { b"Rename file" },
+                    Mode::Filter => b"Filter names (empty clears)",
                     Mode::ZipName => b"Create ZIP archive", _ => b"Add prefix to selected files",
                 });
                 c.bevel(10, 34, 320, 26, true); c.text(16, 39, BLACK, &self.field[..self.field_len]);
@@ -788,6 +911,33 @@ impl Files {
                 if self.mode == Mode::Edit { c.button(8, 201, 88, b"Save"); }
                 c.button(102, 201, 88, b"Back");
                 if self.dirty { c.text(205, 206, MUTED, b"Modified"); }
+                c.text(10, 232, MUTED, if self.mode == Mode::Edit { b"Ctrl+F Find   Ctrl+R Replace" } else { b"Ctrl+F Find" });
+            }
+            Mode::Find | Mode::Replace => {
+                c.text(10, 10, BLACK, if self.mode == Mode::Find { b"Find text" } else { b"Replace all matches" });
+                c.bevel(10, 34, 310, 26, !self.replace_focus);
+                c.text(16, 39, BLACK, &self.query[..self.query_len]);
+                if self.mode == Mode::Replace {
+                    c.text(10, 66, MUTED, b"Replace with (Tab switches fields)");
+                    c.bevel(10, 86, 310, 26, self.replace_focus);
+                    c.text(16, 91, BLACK, &self.replacement[..self.replacement_len]);
+                }
+                c.button(10, 122, 96, if self.mode == Mode::Find { b"Find next" } else { b"Replace" });
+                c.button(112, 122, 96, b"Cancel");
+            }
+            Mode::Properties => {
+                c.text(10, 10, BLACK, b"File properties");
+                c.text(10, 36, BLACK, self.current.bytes());
+                c.text(10, 62, MUTED, if self.is_dir { b"Type: Folder" } else { b"Type: File" });
+                if let Some(mode) = self.property_mode {
+                    let digits = [b'0'+((mode>>6)&7) as u8, b'0'+((mode>>3)&7) as u8, b'0'+(mode&7) as u8];
+                    c.text(10, 88, MUTED, b"Mode:"); c.text(58, 88, BLACK, &digits);
+                } else { c.text(10, 88, MUTED, b"Mode unavailable"); }
+                if let Some(size) = self.property_size {
+                    let mut buf = [0;10]; c.text(10, 114, MUTED, b"Bytes:");
+                    c.text(66, 114, BLACK, decimal(size as u32, &mut buf));
+                }
+                c.button(10, 146, 88, b"Back");
             }
             Mode::Delete => {
                 c.text(10, 12, BLACK, if self.is_dir { b"Delete empty folder permanently?" }
@@ -842,7 +992,7 @@ impl Files {
         if self.mode != Mode::List || !(39..199).contains(&y) { return; }
         let i = self.first + usize::from((y - 39) / 20);
         if i >= self.names().count() { return; }
-        self.selected = i; self.menu_y = y.clamp(39, 105); self.mode = Mode::Menu;
+        self.selected = i; self.menu_y = y.clamp(39, if self.location() == Location::Data { 70 } else { 105 }); self.mode = Mode::Menu;
         let _ = x;
     }
     fn drop_on(&mut self, x: u16, y: u16) {
@@ -911,6 +1061,15 @@ impl Files {
                 else if x >= 198 && self.mode == Mode::NewDir { self.mode = Mode::New; }
                 else { self.key(27); }
             }
+            Mode::Filter if (68..93).contains(&y) => {
+                if x < 100 { self.apply_filter(); } else { self.key(27); }
+            }
+            Mode::Find | Mode::Replace if (34..60).contains(&y) => self.replace_focus = false,
+            Mode::Replace if (86..112).contains(&y) => self.replace_focus = true,
+            Mode::Find | Mode::Replace if (122..147).contains(&y) => {
+                self.search_key(if x < 110 { b'\n' } else { 27 });
+            }
+            Mode::Properties if (146..171).contains(&y) => self.mode = Mode::List,
             Mode::Archive if (39..199).contains(&y) => {
                 let i = self.archive_first + usize::from((y - 39) / 20);
                 if i < self.archive_count { self.archive_selected = i; }

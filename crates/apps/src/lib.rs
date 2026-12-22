@@ -5,6 +5,10 @@ pub mod places;
 pub mod archive;
 pub mod environment;
 pub mod fat32;
+pub mod calendar;
+pub mod text;
+pub mod settings_data;
+pub mod hardware;
 
 /// Fixed-point arithmetic with three decimal places and checked results.
 #[derive(Clone, Copy, Debug, PartialEq)]

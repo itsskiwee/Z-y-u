@@ -1,0 +1,565 @@
+//! Bounded, streaming access to selected GGUF tensors and matrix-vector products.
+#![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    Io,
+    Invalid,
+    Unsupported,
+    Overflow,
+    Missing,
+    Shape,
+}
+
+/// A random-access source. Implementations must fill the entire buffer or fail.
+pub trait ReadAt {
+    fn len(&self) -> u64;
+    fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), Error>;
+}
+
+pub struct Bytes<'a>(pub &'a [u8]);
+impl ReadAt for Bytes<'_> {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), Error> {
+        let start = usize::try_from(offset).map_err(|_| Error::Overflow)?;
+        let end = start.checked_add(buffer.len()).ok_or(Error::Overflow)?;
+        buffer.copy_from_slice(self.0.get(start..end).ok_or(Error::Io)?);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    F32,
+    F16,
+    Q4_0,
+    Q8_0,
+}
+impl Kind {
+    fn layout(self) -> (u64, u64) {
+        match self {
+            Self::F32 => (1, 4),
+            Self::F16 => (1, 2),
+            Self::Q4_0 => (32, 18),
+            Self::Q8_0 => (32, 34),
+        }
+    }
+    fn from_code(code: u32) -> Result<Self, Error> {
+        match code {
+            0 => Ok(Self::F32),
+            1 => Ok(Self::F16),
+            2 => Ok(Self::Q4_0),
+            8 => Ok(Self::Q8_0),
+            _ => Err(Error::Unsupported),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Tensor {
+    pub kind: Kind,
+    pub dimensions: [u64; 4],
+    pub rank: usize,
+    pub offset: u64,
+    pub bytes: u64,
+}
+
+struct Cursor<'a, R> {
+    source: &'a mut R,
+    position: u64,
+    length: u64,
+    cache_start: u64,
+    cache_len: usize,
+    cache: [u8; 1024],
+}
+impl<'a, R: ReadAt> Cursor<'a, R> {
+    fn new(source: &'a mut R) -> Self {
+        let length = source.len();
+        Self {
+            source,
+            position: 0,
+            length,
+            cache_start: 0,
+            cache_len: 0,
+            cache: [0; 1024],
+        }
+    }
+    fn skip(&mut self, n: u64) -> Result<(), Error> {
+        self.position = self.position.checked_add(n).ok_or(Error::Overflow)?;
+        if self.position > self.length {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+    fn read(&mut self, mut out: &mut [u8]) -> Result<(), Error> {
+        while !out.is_empty() {
+            let end = self.cache_start + self.cache_len as u64;
+            if self.position < self.cache_start || self.position >= end {
+                self.cache_start = self.position;
+                self.cache_len = (self
+                    .length
+                    .checked_sub(self.position)
+                    .ok_or(Error::Invalid)?)
+                .min(1024) as usize;
+                if self.cache_len == 0 {
+                    return Err(Error::Invalid);
+                }
+                self.source
+                    .read_at(self.position, &mut self.cache[..self.cache_len])?;
+            }
+            let start = (self.position - self.cache_start) as usize;
+            let n = out.len().min(self.cache_len - start);
+            out[..n].copy_from_slice(&self.cache[start..start + n]);
+            self.position += n as u64;
+            out = &mut out[n..];
+        }
+        Ok(())
+    }
+    fn u32(&mut self) -> Result<u32, Error> {
+        let mut b = [0; 4];
+        self.read(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+    fn u64(&mut self) -> Result<u64, Error> {
+        let mut b = [0; 8];
+        self.read(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+    fn string_matches(&mut self, wanted: &[u8]) -> Result<bool, Error> {
+        let size = self.u64()?;
+        if size != wanted.len() as u64 {
+            self.skip(size)?;
+            return Ok(false);
+        }
+        let mut matched = true;
+        let mut chunk = [0; 128];
+        for part in wanted.chunks(chunk.len()) {
+            self.read(&mut chunk[..part.len()])?;
+            matched &= &chunk[..part.len()] == part;
+        }
+        Ok(matched)
+    }
+    fn skip_value(&mut self, ty: u32, array: bool) -> Result<(), Error> {
+        let width = match ty {
+            0 | 1 | 7 => 1,
+            2 | 3 => 2,
+            4..=6 => 4,
+            10..=12 => 8,
+            8 => {
+                let n = self.u64()?;
+                return self.skip(n);
+            }
+            9 if !array => {
+                let element = self.u32()?;
+                let count = self.u64()?;
+                if count > 10_000_000 || element == 9 {
+                    return Err(Error::Invalid);
+                }
+                let width = match element {
+                    0 | 1 | 7 => 1,
+                    2 | 3 => 2,
+                    4..=6 => 4,
+                    10..=12 => 8,
+                    8 => 0,
+                    _ => return Err(Error::Invalid),
+                };
+                if width != 0 {
+                    return self.skip(count.checked_mul(width).ok_or(Error::Overflow)?);
+                }
+                for _ in 0..count {
+                    self.skip_value(element, true)?;
+                }
+                return Ok(());
+            }
+            _ => return Err(Error::Invalid),
+        };
+        self.skip(width)
+    }
+}
+
+/// Find a supported tensor in a little-endian GGUF v2 or v3 file.
+/// Metadata and unrelated tensor data are streamed without heap allocation.
+pub fn find_tensor<R: ReadAt>(source: &mut R, name: &str) -> Result<Tensor, Error> {
+    if name.is_empty() || name.len() > 1024 {
+        return Err(Error::Invalid);
+    }
+    let mut c = Cursor::new(source);
+    let mut magic = [0; 4];
+    c.read(&mut magic)?;
+    if &magic != b"GGUF" || !matches!(c.u32()?, 2 | 3) {
+        return Err(Error::Invalid);
+    }
+    let tensors = c.u64()?;
+    let metadata = c.u64()?;
+    if tensors > 1_000_000 || metadata > 1_000_000 {
+        return Err(Error::Invalid);
+    }
+    let mut alignment = 32u64;
+    let mut alignment_seen = false;
+    for _ in 0..metadata {
+        let is_alignment = c.string_matches(b"general.alignment")?;
+        let ty = c.u32()?;
+        if is_alignment {
+            if ty != 4 || alignment_seen {
+                return Err(Error::Invalid);
+            }
+            alignment_seen = true;
+            alignment = u64::from(c.u32()?);
+            if !alignment.is_power_of_two() || alignment > 1 << 20 {
+                return Err(Error::Invalid);
+            }
+        } else {
+            c.skip_value(ty, false)?;
+        }
+    }
+    let mut found = None;
+    for _ in 0..tensors {
+        let matches = c.string_matches(name.as_bytes())?;
+        let rank = c.u32()? as usize;
+        if !(1..=4).contains(&rank) {
+            return Err(Error::Invalid);
+        }
+        let mut dimensions = [1; 4];
+        for dimension in &mut dimensions[..rank] {
+            *dimension = c.u64()?;
+            if *dimension == 0 || *dimension > i64::MAX as u64 {
+                return Err(Error::Invalid);
+            }
+        }
+        let code = c.u32()?;
+        let offset = c.u64()?;
+        if matches {
+            if found.is_some() || offset % alignment != 0 {
+                return Err(Error::Invalid);
+            }
+            let kind = Kind::from_code(code)?;
+            let (block, size) = kind.layout();
+            if dimensions[0] % block != 0 {
+                return Err(Error::Shape);
+            }
+            let first = (dimensions[0] / block)
+                .checked_mul(size)
+                .ok_or(Error::Overflow)?;
+            let bytes = dimensions[1..rank]
+                .iter()
+                .try_fold(first, |n, &d| n.checked_mul(d))
+                .ok_or(Error::Overflow)?;
+            found = Some(Tensor {
+                kind,
+                dimensions,
+                rank,
+                offset,
+                bytes,
+            });
+        }
+    }
+    let mut tensor = found.ok_or(Error::Missing)?;
+    let data = c
+        .position
+        .checked_add(alignment - 1)
+        .ok_or(Error::Overflow)?
+        & !(alignment - 1);
+    tensor.offset = data.checked_add(tensor.offset).ok_or(Error::Overflow)?;
+    if tensor
+        .offset
+        .checked_add(tensor.bytes)
+        .ok_or(Error::Overflow)?
+        > c.length
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(tensor)
+}
+
+fn half(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exponent = (bits >> 10) & 31;
+    let fraction = u32::from(bits & 1023);
+    let magnitude = match exponent {
+        0 if fraction == 0 => 0,
+        0 => {
+            let shift = fraction.leading_zeros() - 21;
+            ((113 - shift) << 23) | ((fraction << (shift + 13)) & 0x7f_ffff)
+        }
+        31 => 0x7f80_0000 | (fraction << 13),
+        _ => ((u32::from(exponent) + 112) << 23) | (fraction << 13),
+    };
+    f32::from_bits(sign | magnitude)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    Scalar,
+    Sse2,
+    Avx2,
+}
+
+/// Detect CPU and operating-system support for vector operations.
+pub fn best_backend() -> Backend {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
+        let one = __cpuid(1);
+        if one.edx & (1 << 26) == 0 {
+            return Backend::Scalar;
+        }
+        if one.ecx & ((1 << 27) | (1 << 28)) == ((1 << 27) | (1 << 28))
+            && _xgetbv(0) & 6 == 6
+            && __cpuid(0).eax >= 7
+            && __cpuid_count(7, 0).ebx & (1 << 5) != 0
+        {
+            return Backend::Avx2;
+        }
+        Backend::Sse2
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        Backend::Scalar
+    }
+}
+
+fn dot_scalar(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+unsafe fn dot_sse2(a: &[f32], b: &[f32]) -> f32 {
+    use core::arch::x86_64::*;
+    unsafe {
+        let mut acc = _mm_setzero_ps();
+        let n = a.len() / 4 * 4;
+        for i in (0..n).step_by(4) {
+            acc = _mm_add_ps(
+                acc,
+                _mm_mul_ps(
+                    _mm_loadu_ps(a.as_ptr().add(i)),
+                    _mm_loadu_ps(b.as_ptr().add(i)),
+                ),
+            );
+        }
+        let mut lanes = [0.0; 4];
+        _mm_storeu_ps(lanes.as_mut_ptr(), acc);
+        lanes.iter().sum::<f32>() + dot_scalar(&a[n..], &b[n..])
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn dot_avx2(a: &[f32], b: &[f32]) -> f32 {
+    use core::arch::x86_64::*;
+    unsafe {
+        let mut acc = _mm256_setzero_ps();
+        let n = a.len() / 8 * 8;
+        for i in (0..n).step_by(8) {
+            acc = _mm256_add_ps(
+                acc,
+                _mm256_mul_ps(
+                    _mm256_loadu_ps(a.as_ptr().add(i)),
+                    _mm256_loadu_ps(b.as_ptr().add(i)),
+                ),
+            );
+        }
+        let mut lanes = [0.0; 8];
+        _mm256_storeu_ps(lanes.as_mut_ptr(), acc);
+        lanes.iter().sum::<f32>() + dot_scalar(&a[n..], &b[n..])
+    }
+}
+
+fn dot(a: &[f32], b: &[f32], backend: Backend) -> f32 {
+    // The caller has already checked the CPU and OS capabilities.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        match backend {
+            Backend::Avx2 => return dot_avx2(a, b),
+            Backend::Sse2 => return dot_sse2(a, b),
+            _ => (),
+        }
+    }
+    dot_scalar(a, b)
+}
+
+/// Multiply a rank-two tensor by a vector using bounded memory.
+/// The first tensor dimension is the column count. Unsupported backends fall back to scalar.
+pub fn matvec<R: ReadAt>(
+    source: &mut R,
+    tensor: &Tensor,
+    input: &[f32],
+    output: &mut [f32],
+    backend: Backend,
+) -> Result<(), Error> {
+    if tensor.rank != 2
+        || tensor.dimensions[0] != input.len() as u64
+        || tensor.dimensions[1] != output.len() as u64
+    {
+        return Err(Error::Shape);
+    }
+    let (block, size) = tensor.kind.layout();
+    if tensor.dimensions[0] % block != 0 {
+        return Err(Error::Shape);
+    }
+    let blocks = tensor.dimensions[0] / block;
+    let row_bytes = blocks.checked_mul(size).ok_or(Error::Overflow)?;
+    let total = row_bytes
+        .checked_mul(tensor.dimensions[1])
+        .ok_or(Error::Overflow)?;
+    if total != tensor.bytes
+        || tensor.offset.checked_add(total).ok_or(Error::Overflow)? > source.len()
+    {
+        return Err(Error::Invalid);
+    }
+    let available = best_backend();
+    let backend = match (backend, available) {
+        (Backend::Avx2, Backend::Avx2) => Backend::Avx2,
+        (Backend::Avx2 | Backend::Sse2, Backend::Sse2 | Backend::Avx2) => Backend::Sse2,
+        _ => Backend::Scalar,
+    };
+    let mut packed = [0; 1020];
+    let mut values = [0.0; 32];
+    for (row, result) in output.iter_mut().enumerate() {
+        let mut sum = 0.0;
+        let mut index = 0usize;
+        while index < blocks as usize {
+            let count = (blocks as usize - index).min(packed.len() / size as usize);
+            let offset = tensor.offset + row as u64 * row_bytes + index as u64 * size;
+            source.read_at(offset, &mut packed[..count * size as usize])?;
+            for bytes in packed[..count * size as usize].chunks_exact(size as usize) {
+                let start = index * block as usize;
+                let n = block as usize;
+                match tensor.kind {
+                    Kind::F32 => {
+                        values[0] =
+                            f32::from_le_bytes(bytes[..4].try_into().map_err(|_| Error::Invalid)?)
+                    }
+                    Kind::F16 => values[0] = half(u16::from_le_bytes([bytes[0], bytes[1]])),
+                    Kind::Q4_0 => {
+                        let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
+                        for i in 0..16 {
+                            values[i] = scale * f32::from((bytes[i + 2] & 15) as i8 - 8);
+                            values[i + 16] = scale * f32::from((bytes[i + 2] >> 4) as i8 - 8);
+                        }
+                    }
+                    Kind::Q8_0 => {
+                        let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
+                        for i in 0..32 {
+                            values[i] = scale * f32::from(bytes[i + 2] as i8);
+                        }
+                    }
+                }
+                sum += dot(&values[..n], &input[start..start + n], backend);
+                index += 1;
+            }
+        }
+        *result = sum;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/native-q4.gguf");
+
+    #[test]
+    fn quantized_matrix_and_backends() {
+        let mut source = Bytes(FIXTURE);
+        let tensor = find_tensor(&mut source, "test.weight").unwrap();
+        assert_eq!(tensor.kind, Kind::Q4_0);
+        assert_eq!(tensor.dimensions, [32, 2, 1, 1]);
+        for backend in [Backend::Scalar, Backend::Sse2, Backend::Avx2] {
+            let mut output = [0.0; 2];
+            matvec(&mut source, &tensor, &[1.0; 32], &mut output, backend).unwrap();
+            assert_eq!(output, [48.0, 16.0]);
+            assert_eq!(
+                matvec(&mut source, &tensor, &[1.0; 31], &mut output, backend),
+                Err(Error::Shape)
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_and_truncated_files_are_rejected() {
+        for length in 0..FIXTURE.len() {
+            assert!(find_tensor(&mut Bytes(&FIXTURE[..length]), "test.weight").is_err());
+        }
+        assert_eq!(
+            find_tensor(&mut Bytes(FIXTURE), "missing").unwrap_err(),
+            Error::Missing
+        );
+        let mut changed = FIXTURE.to_vec();
+        for position in 0..changed.len() {
+            changed[position] ^= 0xff;
+            let _ = find_tensor(&mut Bytes(&changed), "test.weight");
+            changed[position] ^= 0xff;
+        }
+    }
+
+    #[test]
+    fn half_precision_special_values() {
+        assert_eq!(half(0x3c00), 1.0);
+        assert_eq!(half(0x3800), 0.5);
+        assert_eq!(half(1).to_bits(), 0x3380_0000);
+        assert_eq!(half(0x8000).to_bits(), 0x8000_0000);
+        assert!(half(0x7c00).is_infinite());
+        assert!(half(0x7e00).is_nan());
+    }
+
+    #[test]
+    fn supported_weight_formats() {
+        let cases: [(Kind, &[u8], usize, f32); 3] = [
+            (Kind::F32, &[0, 0, 128, 63, 0, 0, 0, 63], 2, 1.5),
+            (Kind::F16, &[0, 60, 0, 56], 2, 1.5),
+            (
+                Kind::Q8_0,
+                &[
+                    0, 60, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254,
+                    254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254, 254,
+                    254, 254,
+                ],
+                32,
+                -64.0,
+            ),
+        ];
+        for (kind, bytes, columns, expected) in cases {
+            let tensor = Tensor {
+                kind,
+                dimensions: [columns as u64, 1, 1, 1],
+                rank: 2,
+                offset: 0,
+                bytes: bytes.len() as u64,
+            };
+            let mut output = [0.0];
+            matvec(
+                &mut Bytes(bytes),
+                &tensor,
+                &[1.0; 32][..columns],
+                &mut output,
+                best_backend(),
+            )
+            .unwrap();
+            assert_eq!(output[0], expected);
+        }
+    }
+
+    #[test]
+    fn vectors_agree_for_nonuniform_inputs() {
+        let a = [0.25, -1.5, 3.25, 0.5, -7.0, 9.25, 1.0, 2.0, 4.0];
+        let b = [3.0, 2.0, -1.0, 0.25, 2.0, 0.5, 7.0, -1.0, 0.125];
+        let expected = dot_scalar(&a, &b);
+        for backend in [Backend::Scalar, Backend::Sse2, Backend::Avx2] {
+            let available = best_backend();
+            if backend == Backend::Scalar
+                || available == Backend::Avx2
+                || (backend == Backend::Sse2 && available == Backend::Sse2)
+            {
+                assert!((dot(&a, &b, backend) - expected).abs() < 0.00001);
+            }
+        }
+    }
+}

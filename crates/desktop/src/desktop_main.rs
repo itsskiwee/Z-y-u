@@ -8,8 +8,18 @@ fn main(_: Args) -> u8 {
     d.time = clock_bytes(user::time(), d.prefs[SECONDS] != 0);
     d.paint(SCREEN);
     let _ = user::write(b"ZIYOU: DESKTOP_READY\n");
+    let mut startup = [0; 1];
+    if user::read(b"data/zi-startup", &mut startup) == Ok(1) {
+        for i in 0..APP_COUNT {
+            if startup[0] & (1 << i) != 0 { d.open(i); }
+        }
+        d.paint(SCREEN);
+    }
     let mut sampled = user::ticks();
     let mut usage_sample: Option<(u32, u32)> = None;
+    let mut low_memory = false;
+    let mut low_storage = false;
+    let mut last_capacity_check = sampled;
     loop {
         let mut pending = None;
         let mut active = false;
@@ -103,6 +113,15 @@ fn main(_: Args) -> u8 {
         }
         if now.wrapping_sub(sampled) >= TICKS_PER_SECOND {
             sampled = now;
+            if now.wrapping_sub(last_capacity_check) >= 5 * TICKS_PER_SECOND {
+                last_capacity_check = now;
+                let memory_warning = user::free_pages() < 128;
+                let storage_warning = user::storage_used().is_ok_and(|used| used >= 10);
+                if memory_warning && !low_memory { d.notify(b"Low memory"); damage(&mut pending, Rect::new(0, 0, 640, 32)); }
+                if storage_warning && !low_storage { d.notify(b"Low storage space"); damage(&mut pending, Rect::new(0, 0, 640, 32)); }
+                low_memory = memory_warning;
+                low_storage = storage_warning;
+            }
             if d.prefs[RESOURCE] != 0 {
                 let idle = user::idle_ticks();
                 if let Some((then, previous_idle)) = usage_sample {

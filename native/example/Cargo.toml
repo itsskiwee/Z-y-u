@@ -1,0 +1,22 @@
+[package]
+name = "zi-native-example"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+ziy-native-sdk = { path = "../sdk" }
+zi-native-tensor = { path = "../tensor", optional = true }
+
+[features]
+fault-test = []
+storage-test = []
+inference-test = ["dep:zi-native-tensor"]
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

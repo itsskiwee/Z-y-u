@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["vendor/aunivra/crates/tiny-abi", "vendor/aunivra/crates/tiny-kernel", "vendor/aunivra/crates/tiny-loader", "crates/ui", "crates/desktop", "crates/apps", "crates/browser"]
+exclude = ["native/kernel"]
+members = ["vendor/aunivra/crates/tiny-abi", "vendor/aunivra/crates/tiny-kernel", "vendor/aunivra/crates/tiny-loader", "crates/ui", "crates/desktop", "crates/apps", "crates/browser", "crates/benchmarks"]
 
 [workspace.package]
 version = "0.1.0"

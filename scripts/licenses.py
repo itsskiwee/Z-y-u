@@ -8,11 +8,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT
-    ))
+    all_packages = {}
+    for manifest in ("Cargo.toml", "native/kernel/Cargo.toml"):
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "+1.99.0-x86_64-pc-windows-gnu", "metadata", "--locked", "--format-version", "1", "--manifest-path", manifest], cwd=ROOT
+        ))
+        for package in metadata["packages"]:
+            all_packages[package["id"]] = package
     packages = sorted(
-        (p for p in metadata["packages"] if p["source"] or
+        (p for p in all_packages.values() if p["source"] or
          Path(p["manifest_path"]).parent == ROOT / "vendor/embedded-tls"),
         key=lambda p: (p["name"], p["version"]),
     )

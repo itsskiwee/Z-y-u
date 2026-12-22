@@ -188,4 +188,22 @@ mod tests {
         assert!(entry(&zip[..n], 0).unwrap().extract(&mut output).is_none());
         assert!(Name::from_path(b"../escape").is_none());
     }
+
+    #[test]
+    fn mutated_zip_records_are_bounded() {
+        let mut zip = [0; 512];
+        let mut writer = Writer::new(&mut zip);
+        writer.add(Name::new(b"test.txt").unwrap(), b"test data").unwrap();
+        let length = writer.finish().unwrap();
+        let mut random = 0x8432_171bu32;
+        let mut output = [0; 4096];
+        for _ in 0..10_000 {
+            let mut bytes = zip;
+            for _ in 0..4 {
+                random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+                bytes[random as usize % length] ^= (random >> 16) as u8;
+            }
+            if let Some(entry) = entry(&bytes[..length], 0) { let _ = entry.extract(&mut output); }
+        }
+    }
 }

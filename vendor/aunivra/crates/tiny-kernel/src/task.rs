@@ -419,6 +419,15 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
         call::TICKS => Ok(timer::ticks() as usize),
         call::PAGES => space.resize(a),
         call::PCI_INFO => crate::pci::info(a, b, space),
+        call::STORAGE_USED => fs.used_entries(),
+        call::LOG_READ => {
+            if a >= 64 { return Err(INVALID); }
+            if let Some(entry) = crate::event_log::get(a) {
+                let out = space.output(b, size_of::<aunivra_tiny_abi::LogEntry>())?;
+                unsafe { ptr::write_unaligned(out.as_mut_ptr().cast(), entry); }
+                Ok(1)
+            } else { Ok(0) }
+        }
         call::READ_SECTOR => {
             let out = space.output(ptr, 512)?;
             let sector: &mut [u8; 512] = out.try_into().map_err(|_| POINTER)?;
@@ -571,6 +580,7 @@ fn launch(slot: &mut Option<Task>, fs: &mut Storage, args: &[u8]) -> Result<()> 
         key: None,
         name,
     });
+    crate::event_log::record(aunivra_tiny_abi::LOG_START, 0, name);
     Ok(())
 }
 
@@ -735,6 +745,7 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
                 break;
             }
             if trap >= 0x100 {
+                crate::event_log::record(aunivra_tiny_abi::LOG_FAULT, trap - 0x100, task.name);
                 c.write(b"program fault vector ");
                 write_decimal(c, trap - 0x100);
                 c.write(b" ip ");
@@ -762,6 +773,7 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
             }
             let result = match f.eax {
                 call::EXIT => {
+                    crate::event_log::record(aunivra_tiny_abi::LOG_EXIT, f.ecx & 255, task.name);
                     if i == 0 && f.ecx != 0 {
                         c.write(b"exit status ");
                         write_decimal(c, f.ecx & 255);

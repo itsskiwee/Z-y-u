@@ -35,7 +35,23 @@ pub mod call {
     pub const IDLE_TICKS: u32 = 30;
     pub const CHMOD: u32 = 31;
     pub const FILE_MODE: u32 = 32;
+    pub const LOG_READ: u32 = 33;
+    pub const STORAGE_USED: u32 = 34;
 }
+
+/// A bounded kernel event, ordered newest first by LOG_READ.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct LogEntry {
+    pub ticks: u32,
+    pub kind: u32,
+    pub detail: u32,
+    pub name: [u8; 16],
+}
+pub const LOG_BOOT: u32 = 0;
+pub const LOG_START: u32 = 1;
+pub const LOG_EXIT: u32 = 2;
+pub const LOG_FAULT: u32 = 3;
 
 /// Desktop key events, separate from ASCII and the application function keys.
 pub mod key {

@@ -2,11 +2,18 @@
 
 This checklist records the requested features for the current build. **Implemented** means available within the stated scope. **Partial** means some requested behavior remains open. **Missing** means the capability is unavailable. QEMU coverage does not establish physical hardware compatibility.
 
+The tables describe the 32-bit desktop and identify native capabilities where
+relevant. The separate [native x86-64 kernel](docs/native-kernel.md) adds
+isolated ELF processes, preemptive scheduling, limited userspace threading,
+page protection, demand paging, FAT32 storage and a streaming tensor library.
+The [201-item checklist](docs/development-checklist.md) records the combined
+scope and remaining work. Hardware drivers have been tested in QEMU.
+
 ## 1. Kernel and system architecture
 
 | Feature | Priority | Status | Scope |
 | --- | --- | --- | --- |
-| x86-64 architecture support | P0 | Partial | The x64 UEFI loader starts an i686 kernel. |
+| x86-64 architecture support | P0 | Implemented | The native UEFI target runs an x86-64 kernel. The graphical desktop uses i686. |
 | UEFI boot support | P0 | Implemented | x64 hybrid disk and ISO tested in QEMU. |
 | Legacy BIOS support | P1 | Partial | QEMU PC boot tested. Physical machines remain unverified. |
 | Physical memory management | P0 | Implemented | Page allocation and reclamation. |
@@ -17,7 +24,7 @@ This checklist records the requested features for the current build. **Implement
 | System calls | P0 | Implemented | Private Zìyóu ABI. |
 | Process creation and termination | P0 | Implemented | Static ELF32 programs. |
 | CPU scheduling | P0 | Partial | Timer-preempted scheduling on one CPU. |
-| Multithreading | P0 | Missing | No thread API. |
+| Multithreading | P0 | Partial | Native processes can create one additional userspace thread. The desktop uses tasks. |
 | Multicore CPU support (SMP) | P1 | Missing | Single CPU only. |
 | Kernel-space and user-space isolation | P0 | Partial | Ring separation and page permissions with a shared active page table. |
 | Inter-process communication (IPC) | P0 | Partial | Bounded desktop messages and task control. |
@@ -33,8 +40,8 @@ This checklist records the requested features for the current build. **Implement
 | Mouse input | P1 | Partial | PS/2 mouse. |
 | Basic framebuffer graphics | P0 | Partial | Planar VGA mode 12h. |
 | PCI/PCIe device enumeration | P0 | Partial | Read-only PCI configuration mechanism 1. ECAM is absent. |
-| SATA/AHCI storage | P1 | Missing |  |
-| NVMe storage | P1 | Missing |  |
+| SATA/AHCI storage | P1 | Implemented | Native polled SATA driver, tested with QEMU. |
+| NVMe storage | P1 | Implemented | Native polled driver with one controller and I/O queue, tested with QEMU. |
 | USB 2.0 and 3.0 | P1 | Missing |  |
 | Ethernet adapters | P1 | Partial | Fixed-address NE2000 ISA adapter. |
 | Wi-Fi adapters | P1 | Missing |  |
@@ -54,10 +61,10 @@ This checklist records the requested features for the current build. **Implement
 | Virtual filesystem (VFS) | P0 | Partial | Bounded boot and data namespaces. General mounts remain open. |
 | File creation, reading, writing and deletion | P0 | Implemented | Writable data volume supports 12 shared entries and 4 KiB per file. |
 | Directory management | P0 | Partial | Shell and Files support nested data directories, 32-byte paths and empty-folder removal. |
-| FAT32 support | P0 | Partial | Read-only 8.3 names in userspace through /esp. Kernel writes and long names remain open. |
+| FAT32 support | P0 | Implemented | Native FAT32 supports reads, writes and long names. The legacy desktop uses a bounded data volume. |
 | Persistent storage | P0 | Implemented | Separate IDE data image. |
 | File permissions | P0 | Partial | Persistent mode bits enforce owner read, write and execute on the data volume. Separate user and group identities remain open. |
-| GPT and MBR partition support | P1 | Partial | FAT32 reader can discover MBR partitions. General partition management and GPT support remain open. |
+| GPT and MBR partition support | P1 | Partial | Native storage selects supported MBR and CRC-checked GPT partitions. General partition management remains open. |
 | EXT4 support | P1 | Missing |  |
 | NTFS interoperability | P2 | Missing |  |
 | Storage device mounting | P1 | Partial | Fixed boot and data volumes. |
@@ -100,7 +107,7 @@ This checklist records the requested features for the current build. **Implement
 | Address space layout randomization (ASLR) | P1 | Missing |  |
 | Stack protection | P1 | Partial | Stack guard page. Compiler stack canaries remain open. |
 | Application sandboxing | P1 | Missing |  |
-| Security audit logging | P1 | Missing |  |
+| Security audit logging | P1 | Partial | A bounded kernel event log records boot and process events. Security auditing remains open. |
 | Signed system updates | P1 | Missing |  |
 | Package signature verification | P1 | Missing |  |
 | Secure Boot compatibility | P2 | Missing | UEFI media is unsigned. |
@@ -123,7 +130,7 @@ This checklist records the requested features for the current build. **Implement
 | Package manager | P1 | Missing |  |
 | Process manager | P1 | Partial | Tasks can request application window closure. |
 | System resource monitor | P1 | Partial | Tasks reports pages and free memory. The taskbar can show estimated CPU and RAM usage. |
-| System configuration utilities | P1 | Partial | Settings controls desktop preferences. |
+| System configuration utilities | P1 | Partial | Settings controls preferences and shows hardware and recent kernel events. |
 | Service manager | P1 | Missing |  |
 | POSIX compatibility layer | P1 | Missing |  |
 
@@ -153,7 +160,7 @@ This checklist records the requested features for the current build. **Implement
 | --- | --- | --- | --- |
 | Standard C library or equivalent | P1 | Missing |  |
 | Stable application binary interface (ABI) | P1 | Partial | Private Rust ABI is in use. |
-| Software development kit (SDK) | P1 | Missing |  |
+| Software development kit (SDK) | P1 | Implemented | The native Rust SDK wraps the experimental x86-64 ABI. |
 | GCC or LLVM toolchain support | P1 | Partial | Rust builds with LLVM and a custom linker layout. |
 | Rust compilation target | P1 | Implemented | Custom i686 target specification. |
 | Package repositories | P1 | Missing |  |
@@ -172,31 +179,31 @@ This checklist records the requested features for the current build. **Implement
 | Minimal background services | P0 | Partial | Applications start on demand and wait for input. |
 | Low kernel memory footprint | P0 | Partial | Small fixed kernel and bounded allocations. |
 | Efficient memory allocation | P0 | Partial | Page allocator and bounded heaps. |
-| Demand paging | P1 | Missing |  |
+| Demand paging | P1 | Partial | The native kernel demand-pages anonymous memory and read-only files. |
 | Lazy service initialization | P1 | Partial | Desktop applications start on demand. |
-| Memory-mapped files | P1 | Missing |  |
-| Copy-on-write memory | P1 | Missing |  |
+| Memory-mapped files | P1 | Partial | Native read-only mappings require an open file handle. |
+| Copy-on-write memory | P1 | Partial | Native conformance processes share writable ELF pages until modified. |
 | Swap management | P1 | Missing |  |
-| SIMD instruction support | P1 | Missing | No application execution contract. |
+| SIMD instruction support | P1 | Partial | Native scheduling preserves SSE state and enables AVX state where supported. |
 | Compressed RAM (zram equivalent) | P2 | Missing |  |
 | Adaptive CPU scheduling | P2 | Missing |  |
 | Memory deduplication | P2 | Missing |  |
 | Energy-aware scheduling | P2 | Missing |  |
-| Application resource budgets | P2 | Missing |  |
+| Application resource budgets | P2 | Partial | Native processes can lower their fixed page ceiling and poll pressure events. |
 
 ## 10. Native AI infrastructure
 
 | Feature | Priority | Status | Scope |
 | --- | --- | --- | --- |
-| CPU-based inference runtime | P1 | Missing |  |
-| GGUF model support | P1 | Missing |  |
-| Quantized model execution | P1 | Missing |  |
-| Memory-mapped model loading | P1 | Missing |  |
-| Local inference API | P1 | Missing |  |
+| CPU-based inference runtime | P1 | Partial | Bounded streaming matrix-vector execution is available. Transformer execution remains open. |
+| GGUF model support | P1 | Partial | Selected little-endian v2/v3 tensors are supported. |
+| Quantized model execution | P1 | Partial | Q4_0 and Q8_0 matrix-vector products are supported. |
+| Memory-mapped model loading | P1 | Partial | Native read-only file mapping and streamed tensor reads are exercised in QEMU. |
+| Local inference API | P1 | Partial | A native Rust tensor API provides matrix-vector execution. |
 | AI model manager | P1 | Missing |  |
-| AVX/AVX2 acceleration | P1 | Missing |  |
-| Runtime hardware capability detection | P1 | Missing | For inference workloads. |
-| Dynamic inference memory allocation | P2 | Missing |  |
+| AVX/AVX2 acceleration | P1 | Partial | QEMU exercises AVX context switching and the AVX2 tensor backend. Physical hardware remains unverified. |
+| Runtime hardware capability detection | P1 | Implemented | Tensor dispatch checks CPU features and OS vector state. |
+| Dynamic inference memory allocation | P2 | Partial | Tensor operations use bounded buffers and caller-provided inputs and outputs. |
 | GPU compute acceleration | P2 | Missing |  |
 | NPU acceleration | P2 | Missing |  |
 | KV cache compression | P2 | Missing |  |

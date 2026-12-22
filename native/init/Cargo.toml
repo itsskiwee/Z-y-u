@@ -1,0 +1,16 @@
+[package]
+name = "zi-native-init"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+ziy-native-sdk = { path = "../sdk" }
+
+[workspace]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1

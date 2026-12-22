@@ -229,6 +229,14 @@ pub fn free_pages() -> u32 { invoke(call::FREE_PAGES, 0, 0, 0, 0) as u32 }
 /// Timer ticks spent idle by the scheduler since this session began.
 pub fn idle_ticks() -> u32 { invoke(call::IDLE_TICKS, 0, 0, 0, 0) as u32 }
 
+/// Read one kernel event, newest first. False means the end of the ring.
+pub fn log_entry(index: usize, out: &mut crate::LogEntry) -> Result<bool> {
+    count(invoke(call::LOG_READ, index, out as *mut _ as usize, 0, 0)).map(|n| n != 0)
+}
+
+/// Number of occupied entries on the legacy writable volume, out of 12.
+pub fn storage_used() -> Result<usize> { count(invoke(call::STORAGE_USED, 0, 0, 0, 0)) }
+
 /// Read PCI identification, class and header words for a bus/device/function.
 pub fn pci_info(bdf: u16, words: &mut [u32; 3]) -> Result<bool> {
     count(invoke(call::PCI_INFO, bdf as usize, words.as_mut_ptr() as usize, 0, 0))

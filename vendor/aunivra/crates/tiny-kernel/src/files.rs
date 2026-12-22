@@ -140,6 +140,11 @@ fn bank_lba(slot: usize, bank: u8) -> u32 {
 }
 
 impl Storage {
+    pub fn used_entries(&mut self) -> Result<usize> {
+        self.mount()?;
+        Ok((0..SLOTS).filter(|&i| !name(record(&self.directory, i)).is_empty()).count())
+    }
+
     fn mount(&mut self) -> Result<()> {
         if Disk::Data.identify(&mut self.block)? != DATA_SECTORS {
             return Err(CORRUPT);

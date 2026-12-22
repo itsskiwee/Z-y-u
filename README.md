@@ -9,6 +9,12 @@ See [Feature status](FEATURE_STATUS.md) for the requested roadmap and the
 current implementation limits. The [desktop guide](docs/desktop-guide.md) lists
 shortcuts and file workflows.
 
+An [experimental native x86-64 kernel](docs/native-kernel.md) also boots
+from UEFI and runs isolated native applications over serial. The desktop
+continues to use the 32-bit kernel. The
+[development checklist](docs/development-checklist.md) tracks all 201 items
+and their remaining scope.
+
 ## Run
 
 The Windows build uses Rust, Python 3, and QEMU. The pinned Rust toolchains can
@@ -45,6 +51,19 @@ python scripts/package-uefi.py
 
 See [UEFI boot media](docs/uefi.md) for the hybrid disk, ISO, and limitations.
 Prebuilt UEFI media and checksums are in [dist/ziy-uefi.zip](dist/ziy-uefi.zip).
+
+For the native kernel and example, run
+
+```powershell
+.\scripts\build-native.ps1 -Example
+python tests/native.py --app
+.\scripts\build-native.ps1 -InferenceExample
+python tests/native_storage.py --inference
+.\scripts\build-native.ps1
+```
+
+The default native image and checksum are in [dist/ziy-native.zip](dist/ziy-native.zip).
+Run `.\scripts\verify.ps1` for the full build and regression suite.
 
 ## Desktop
 
