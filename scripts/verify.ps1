@@ -78,6 +78,13 @@ try {
         Invoke-ZiyouVerificationStep 'Native desktop and FAT32 workflows' { python tests/native_desktop.py }
         Invoke-ZiyouVerificationStep 'Native ACPI shutdown and persistence' { python tests/native_shutdown.py }
         Invoke-ZiyouVerificationStep 'Native endurance workload smoke test' { python tests/native_endurance.py --seconds 15 --interval 3 }
+        Invoke-ZiyouVerificationStep 'Native low-memory desktop build' { .\scripts\build-native.ps1 -Desktop -LowMemory }
+        Invoke-ZiyouVerificationStep 'Native low-memory desktop workflows at 64 MiB' { python tests/native_desktop.py --memory 64M }
+        Invoke-ZiyouVerificationStep 'Native UHCI desktop build' { .\scripts\build-native.ps1 -Desktop -UsbUhci }
+        Invoke-ZiyouVerificationStep 'Native UHCI keyboard and mouse' { python tests/native_usb.py }
+        Invoke-ZiyouVerificationStep 'Native USB FAT32 persistence' { python tests/native_desktop.py --usb-storage }
+        Invoke-ZiyouVerificationStep 'Native USB shutdown and persistence' { python tests/native_shutdown.py --controller USB }
+        Invoke-ZiyouVerificationStep 'Native hardware entropy reseeding' { python tests/native_endurance.py --seconds 70 --interval 15 --cpu max --require-reseed }
         Invoke-ZiyouVerificationStep 'Native authentication and filesystem isolation' { python tests/native_auth.py }
         Invoke-ZiyouVerificationStep 'Native recovery console' { python tests/native_recovery.py }
         Invoke-ZiyouVerificationStep 'Native storage build' { .\scripts\build-native.ps1 -StorageExample }

@@ -40,8 +40,14 @@ impl ReadAt for Bytes<'_> {
 pub enum Kind {
     F32,
     F16,
+    BF16,
     Q4_0,
+    Q4_1,
+    Q5_0,
+    Q5_1,
     Q8_0,
+    Q2K,
+    Q3K,
     Q4K,
     Q5K,
     Q6K,
@@ -50,9 +56,14 @@ impl Kind {
     fn layout(self) -> (u64, u64) {
         match self {
             Self::F32 => (1, 4),
-            Self::F16 => (1, 2),
+            Self::F16 | Self::BF16 => (1, 2),
             Self::Q4_0 => (32, 18),
+            Self::Q4_1 => (32, 20),
+            Self::Q5_0 => (32, 22),
+            Self::Q5_1 => (32, 24),
             Self::Q8_0 => (32, 34),
+            Self::Q2K => (256, 84),
+            Self::Q3K => (256, 110),
             Self::Q4K => (256, 144),
             Self::Q5K => (256, 176),
             Self::Q6K => (256, 210),
@@ -63,10 +74,16 @@ impl Kind {
             0 => Ok(Self::F32),
             1 => Ok(Self::F16),
             2 => Ok(Self::Q4_0),
+            3 => Ok(Self::Q4_1),
+            6 => Ok(Self::Q5_0),
+            7 => Ok(Self::Q5_1),
             8 => Ok(Self::Q8_0),
+            10 => Ok(Self::Q2K),
+            11 => Ok(Self::Q3K),
             12 => Ok(Self::Q4K),
             13 => Ok(Self::Q5K),
             14 => Ok(Self::Q6K),
+            30 => Ok(Self::BF16),
             _ => Err(Error::Unsupported),
         }
     }
@@ -308,6 +325,7 @@ fn decode_block(kind: Kind, bytes: &[u8], values: &mut [f32; 256]) {
     match kind {
         Kind::F32 => values[0] = f32::from_le_bytes(bytes[..4].try_into().unwrap()),
         Kind::F16 => values[0] = half(u16::from_le_bytes([bytes[0], bytes[1]])),
+        Kind::BF16 => values[0] = f32::from_bits(u32::from(u16::from_le_bytes([bytes[0], bytes[1]])) << 16),
         Kind::Q4_0 => {
             let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
             for i in 0..16 {
@@ -315,10 +333,50 @@ fn decode_block(kind: Kind, bytes: &[u8], values: &mut [f32; 256]) {
                 values[i + 16] = scale * f32::from((bytes[i + 2] >> 4) as i8 - 8);
             }
         }
+        Kind::Q4_1 | Kind::Q5_0 | Kind::Q5_1 => {
+            let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
+            let affine = kind != Kind::Q5_0;
+            let minimum = if affine { half(u16::from_le_bytes([bytes[2], bytes[3]])) } else { 0.0 };
+            let high_at = if affine { 4 } else { 2 };
+            let five_bits = kind != Kind::Q4_1;
+            let high = if five_bits {
+                u32::from_le_bytes(bytes[high_at..high_at + 4].try_into().unwrap())
+            } else { 0 };
+            let low_at = high_at + if five_bits { 4 } else { 0 };
+            for i in 0..32 {
+                let low = (bytes[low_at + i % 16] >> (4 * (i / 16))) & 15;
+                let q = u32::from(low) | (((high >> i) & 1) << 4);
+                values[i] = if affine { scale * q as f32 + minimum }
+                    else { scale * (q as f32 - 16.0) };
+            }
+        }
         Kind::Q8_0 => {
             let scale = half(u16::from_le_bytes([bytes[0], bytes[1]]));
             for i in 0..32 {
                 values[i] = scale * f32::from(bytes[i + 2] as i8);
+            }
+        }
+        Kind::Q2K => {
+            let scale = half(u16::from_le_bytes([bytes[80], bytes[81]]));
+            let minimum = half(u16::from_le_bytes([bytes[82], bytes[83]]));
+            for (i, value) in values.iter_mut().enumerate() {
+                let sub = bytes[i / 16];
+                let packed = bytes[16 + (i / 128) * 32 + i % 32];
+                let q = (packed >> (2 * ((i % 128) / 32))) & 3;
+                *value = scale * f32::from(sub & 15) * f32::from(q) - minimum * f32::from(sub >> 4);
+            }
+        }
+        Kind::Q3K => {
+            let scale = half(u16::from_le_bytes([bytes[108], bytes[109]]));
+            for (i, value) in values.iter_mut().enumerate() {
+                let group = i / 16;
+                let low = (bytes[96 + group % 8] >> (4 * (group / 8))) & 15;
+                let high = (bytes[104 + group % 4] >> (2 * (group / 4))) & 3;
+                let sub = i32::from(low | (high << 4)) - 32;
+                let packed = bytes[32 + (i / 128) * 32 + i % 32];
+                let q = i32::from((packed >> (2 * ((i % 128) / 32))) & 3)
+                    - if bytes[i % 32] & (1 << (i / 32)) != 0 { 0 } else { 4 };
+                *value = scale * sub as f32 * q as f32;
             }
         }
         Kind::Q4K | Kind::Q5K => {
@@ -549,6 +607,36 @@ mod tests {
     use super::*;
 
     const FIXTURE: &[u8] = include_bytes!("../../../tests/fixtures/native-q4.gguf");
+
+    #[test]
+    fn additional_quants_match_upstream_ggml() {
+        let reference = include_bytes!("../../../tests/fixtures/native-quant-reference.bin");
+        let mut offset = 0;
+        for (code, kind, size, count) in [
+            (3, Kind::Q4_1, 20, 32), (6, Kind::Q5_0, 22, 32),
+            (7, Kind::Q5_1, 24, 32), (10, Kind::Q2K, 84, 256), (11, Kind::Q3K, 110, 256),
+        ] {
+            assert_eq!(Kind::from_code(code), Ok(kind));
+            for _ in 0..2 {
+                let block = &reference[offset..offset + size];
+                offset += size;
+                let expected = &reference[offset..offset + count * 4];
+                offset += count * 4;
+                let tensor = Tensor { kind, dimensions: [count as u64, 1, 1, 1], rank: 2,
+                    offset: 0, bytes: size as u64 };
+                let mut decoded = [0.0; 256];
+                read_row(&mut Bytes(block), &tensor, 0, &mut decoded[..count]).unwrap();
+                for (value, bytes) in decoded.iter().zip(expected.chunks_exact(4)) {
+                    assert_eq!(*value, f32::from_le_bytes(bytes.try_into().unwrap()));
+                }
+            }
+        }
+        assert_eq!(offset, reference.len());
+        assert_eq!(Kind::from_code(30), Ok(Kind::BF16));
+        let mut value = [0.0; 256];
+        decode_block(Kind::BF16, &[0x80, 0x3f], &mut value);
+        assert_eq!(value[0], 1.0);
+    }
 
     #[test]
     fn k_quant_matches_upstream_ggml() {

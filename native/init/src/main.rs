@@ -46,6 +46,14 @@ extern "C" fn _start() -> ! {
     if !(1..=2).contains(&id) {
         sys::exit(6);
     }
+    let Ok(Some(info)) = sys::process_info((id - 1) as usize) else { sys::exit(23); };
+    if info.id != id || info.state != sys::PROCESS_RUNNING || info.threads != 1
+        || info.committed_pages == 0 || info.peak_pages < info.committed_pages
+        || info.limit_pages < info.committed_pages || sys::process_info(2) != Ok(None)
+        || unsafe { sys::raw_call(sys::PROCESS_INFO, id - 1, 0x1000) } != -1
+    {
+        sys::exit(24);
+    }
     if !test_simd(id) {
         sys::exit(21);
     }

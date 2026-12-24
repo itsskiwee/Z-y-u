@@ -42,6 +42,9 @@ def run(controller):
         elif controller == "AHCI":
             command += ["-device", "ich9-ahci,id=ahci", "-drive", "if=none,id=data,format=raw,file=data.img",
                         "-device", "ide-hd,drive=data,bus=ahci.0"]
+        elif controller == "USB":
+            command += ["-device", "piix3-usb-uhci,id=uhci", "-drive", "if=none,id=data,format=raw,file=data.img",
+                        "-device", "usb-storage,bus=uhci.0,port=1,drive=data"]
         else:
             command += ["-drive", "if=none,id=data,format=raw,file=data.img",
                         "-device", "nvme,drive=data,serial=ZIYOU_SHUTDOWN"]
@@ -82,7 +85,7 @@ def run(controller):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--controller", choices=("ATA", "AHCI", "NVMe"))
+    parser.add_argument("--controller", choices=("ATA", "AHCI", "NVMe", "USB"))
     args = parser.parse_args()
     for controller in ((args.controller,) if args.controller else ("ATA", "AHCI", "NVMe")):
         run(controller)

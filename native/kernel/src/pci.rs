@@ -33,6 +33,26 @@ impl Device {
         out32(0xcf8, self.address | 4);
         out16(0xcfc, command);
     }
+    #[cfg(feature = "usb-uhci")]
+    pub fn enable_io_without_dma(self) {
+        let command = (self.read(4) as u16 | 1) & !4;
+        out32(0xcf8, self.address | 4);
+        out16(0xcfc, command);
+    }
+    #[cfg(feature = "usb-uhci")]
+    pub fn enable_io_dma(self) {
+        let command = self.read(4) as u16 | 5;
+        out32(0xcf8, self.address | 4);
+        out16(0xcfc, command);
+    }
+    #[cfg(feature = "usb-uhci")]
+    pub fn io_bar(self, index: u8) -> Option<u16> {
+        if index >= 6 { return None; }
+        let value = self.read(0x10 + index * 4);
+        let address = value & !3;
+        (value & 1 != 0 && address != 0 && address <= u16::MAX as u32 - 32)
+            .then_some(address as u16)
+    }
     /// Return the physical address of a 32-bit or 64-bit memory BAR.
     pub fn memory_bar(self, index: u8) -> Option<u64> {
         if index >= 6 {

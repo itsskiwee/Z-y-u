@@ -1,8 +1,8 @@
 //! SentencePiece-style BPE for ordinary UTF-8 text in Llama GGUF vocabularies.
 //!
 //! Vocabulary storage and all encoding buffers are supplied by the caller.
-//! This implementation handles space escaping and byte fallback. Model-specific
-//! Unicode normalization and recognition of embedded special tokens remain open.
+//! This implementation handles space escaping, byte fallback and optional
+//! special-token parsing. Unsupported Unicode normalizers are rejected.
 use super::{Cursor, Error, ReadAt};
 
 const SPACE: &[u8] = "▁".as_bytes();
@@ -33,6 +33,7 @@ struct Info {
     bos: Option<u32>,
     eos: Option<u32>,
     space_prefix: bool,
+    remove_extra_spaces: bool,
 }
 
 fn name<R: ReadAt>(c: &mut Cursor<'_, R>, buf: &mut [u8; 256]) -> Result<usize, Error> {
@@ -67,6 +68,7 @@ fn scan<R: ReadAt>(
     let (mut scores, mut kinds, mut bos, mut eos) = (None, None, None, None);
     let (mut model, mut have_tokens) = (false, false);
     let mut space_prefix = None;
+    let mut remove_extra_spaces = None;
     let mut key = [0; 256];
     for _ in 0..count {
         let n = name(&mut c, &mut key)?;
@@ -166,6 +168,19 @@ fn scan<R: ReadAt>(
                 if value[0] > 1 { return Err(Error::Invalid); }
                 space_prefix = Some(value[0] != 0);
             }
+            b"tokenizer.ggml.remove_extra_whitespaces" | b"tokenizer.ggml.normalizer.nfc"
+            | b"tokenizer.ggml.normalizer.lowercase" | b"tokenizer.ggml.normalizer.strip_accents" => {
+                if ty != 7 { return Err(Error::Invalid); }
+                let mut value = [0];
+                c.read(&mut value)?;
+                if value[0] > 1 { return Err(Error::Invalid); }
+                if &key[..n] == b"tokenizer.ggml.remove_extra_whitespaces" {
+                    if remove_extra_spaces.replace(value[0] != 0).is_some() { return Err(Error::Invalid); }
+                } else if value[0] != 0 {
+                    return Err(Error::Unsupported);
+                }
+            }
+            b"tokenizer.ggml.precompiled_charsmap" => return Err(Error::Unsupported),
             _ => c.skip_value(ty, false)?,
         }
     }
@@ -187,7 +202,8 @@ fn scan<R: ReadAt>(
             }
         }
     }
-    Ok(Info { storage, bos, eos, space_prefix: space_prefix.unwrap_or(true) })
+    Ok(Info { storage, bos, eos, space_prefix: space_prefix.unwrap_or(true),
+        remove_extra_spaces: remove_extra_spaces.unwrap_or(false) })
 }
 
 fn byte_value(text: &[u8]) -> Option<u8> {
@@ -211,6 +227,7 @@ pub struct Vocabulary<'a> {
     bos: Option<u32>,
     eos: Option<u32>,
     space_prefix: bool,
+    remove_extra_spaces: bool,
 }
 
 impl<'a> Vocabulary<'a> {
@@ -234,6 +251,7 @@ impl<'a> Vocabulary<'a> {
             bos: info.bos,
             eos: info.eos,
             space_prefix: info.space_prefix,
+            remove_extra_spaces: info.remove_extra_spaces,
         })
     }
     pub fn len(&self) -> usize {
@@ -275,6 +293,59 @@ impl<'a> Vocabulary<'a> {
         pieces: &mut [Piece],
         out: &mut [u32],
     ) -> Result<usize, Error> {
+        self.encode_ordinary(text, add_bos, self.space_prefix, true, true, escaped, pieces, out)
+    }
+
+    /// Encode literal special tokens (control and user-defined) when explicitly
+    /// requested. Longest matches win. Ordinary `encode` treats input as text.
+    pub fn encode_with_special(
+        &self, text: &str, add_bos: bool, escaped: &mut [u8],
+        pieces: &mut [Piece], out: &mut [u32],
+    ) -> Result<usize, Error> {
+        let mut written = 0;
+        if add_bos {
+            *out.get_mut(written).ok_or(Error::Shape)? = self.bos.ok_or(Error::Missing)?;
+            written += 1;
+        }
+        let mut start = 0;
+        let mut pos = 0;
+        while pos < text.len() {
+            let rest = &text.as_bytes()[pos..];
+            let special = self.tokens.iter().copied().enumerate()
+                .filter(|(_, t)| matches!(t.kind, 3 | 4) && t.len != 0)
+                .filter(|(_, t)| rest.starts_with(self.text(*t)))
+                .max_by_key(|(_, t)| t.len);
+            if let Some((id, token)) = special {
+                if start < pos {
+                    written += self.encode_ordinary(&text[start..pos], false,
+                        self.space_prefix && start == 0, start == 0, false,
+                        escaped, pieces, &mut out[written..])?;
+                }
+                *out.get_mut(written).ok_or(Error::Shape)? = id as u32;
+                written += 1;
+                pos += token.len;
+                start = pos;
+            } else {
+                pos += text[pos..].chars().next().unwrap().len_utf8();
+            }
+        }
+        if start < pos {
+            written += self.encode_ordinary(&text[start..pos], false,
+                self.space_prefix && start == 0, start == 0, true,
+                escaped, pieces, &mut out[written..])?;
+        }
+        Ok(written)
+    }
+
+    fn encode_ordinary(
+        &self, text: &str, add_bos: bool, space_prefix: bool, trim_start: bool, trim_end: bool,
+        escaped: &mut [u8], pieces: &mut [Piece], out: &mut [u32],
+    ) -> Result<usize, Error> {
+        let mut text = text;
+        if self.remove_extra_spaces {
+            if trim_start { text = text.trim_start_matches(' '); }
+            if trim_end { text = text.trim_end_matches(' '); }
+        }
         let mut used = 0usize;
         let mut push = |part: &[u8]| -> Result<(), Error> {
             let end = used.checked_add(part.len()).ok_or(Error::Overflow)?;
@@ -285,16 +356,18 @@ impl<'a> Vocabulary<'a> {
             used = end;
             Ok(())
         };
-        if self.space_prefix && !text.is_empty() && !text.starts_with(' ') {
+        if space_prefix && !text.is_empty() && !text.starts_with(' ') {
             push(SPACE)?;
         }
+        let mut previous_space = false;
         for ch in text.chars() {
             if ch == ' ' {
-                push(SPACE)?;
+                if !self.remove_extra_spaces || !previous_space { push(SPACE)?; }
             } else {
                 let mut buf = [0; 4];
                 push(ch.encode_utf8(&mut buf).as_bytes())?;
             }
+            previous_space = ch == ' ';
         }
         let normalized = core::str::from_utf8(&escaped[..used]).map_err(|_| Error::Invalid)?;
         let mut count = 0;
@@ -347,10 +420,17 @@ impl<'a> Vocabulary<'a> {
 
     /// Decode one token to bytes. Control tokens produce no bytes.
     pub fn decode_piece(&self, id: u32, out: &mut [u8]) -> Result<usize, Error> {
+        self.decode_piece_with_special(id, out, false)
+    }
+
+    /// Decode a token, optionally including the literal text of control tokens.
+    pub fn decode_piece_with_special(&self, id: u32, out: &mut [u8], special: bool) -> Result<usize, Error> {
         let token = *self.tokens.get(id as usize).ok_or(Error::Shape)?;
         let text = self.text(token);
-        if token.kind == 3 {
-            return Ok(0);
+        if matches!(token.kind, 3 | 4) {
+            if token.kind == 3 && !special { return Ok(0); }
+            out.get_mut(..text.len()).ok_or(Error::Shape)?.copy_from_slice(text);
+            return Ok(text.len());
         }
         if token.kind == 6 {
             *out.first_mut().ok_or(Error::Shape)? = byte_value(text).ok_or(Error::Invalid)?;
@@ -372,6 +452,50 @@ mod tests {
     use super::*;
     use crate::Bytes;
     use std::vec::Vec;
+
+    #[test]
+    fn special_tokens_and_space_normalization_are_explicit() {
+        fn string(out: &mut Vec<u8>, text: &str) {
+            out.extend_from_slice(&(text.len() as u64).to_le_bytes());
+            out.extend_from_slice(text.as_bytes());
+        }
+        let mut data = Vec::from(&b"GGUF"[..]);
+        data.extend_from_slice(&3u32.to_le_bytes());
+        data.extend_from_slice(&0u64.to_le_bytes());
+        data.extend_from_slice(&4u64.to_le_bytes());
+        string(&mut data, "tokenizer.ggml.model");
+        data.extend_from_slice(&8u32.to_le_bytes());
+        string(&mut data, "llama");
+        string(&mut data, "tokenizer.ggml.tokens");
+        for value in [9u32, 8] { data.extend_from_slice(&value.to_le_bytes()); }
+        data.extend_from_slice(&6u64.to_le_bytes());
+        for token in ["▁", "a", "b", "<x>", "<x>!", "<u>"] { string(&mut data, token); }
+        string(&mut data, "tokenizer.ggml.token_type");
+        for value in [9u32, 5] { data.extend_from_slice(&value.to_le_bytes()); }
+        data.extend_from_slice(&6u64.to_le_bytes());
+        for value in [1u32, 1, 1, 3, 3, 4] { data.extend_from_slice(&value.to_le_bytes()); }
+        string(&mut data, "tokenizer.ggml.remove_extra_whitespaces");
+        data.extend_from_slice(&7u32.to_le_bytes());
+        data.push(1);
+        let mut tokens = [Token::default(); 6];
+        let mut bytes = [0; 32];
+        let vocab = Vocabulary::load(&mut Bytes(&data), &mut tokens, &mut bytes).unwrap();
+        let mut ids = [0; 16];
+        let mut escaped = [0; 64];
+        let mut pieces = [Piece::default(); 32];
+        let n = vocab.encode_with_special("a<x>!b<u>", false, &mut escaped, &mut pieces, &mut ids).unwrap();
+        assert_eq!(&ids[..n], &[0, 1, 4, 2, 5]);
+        let n = vocab.encode_with_special("  a   <x>  b  ", false, &mut escaped, &mut pieces, &mut ids).unwrap();
+        assert_eq!(&ids[..n], &[0, 1, 0, 3, 0, 2]);
+        assert_eq!(vocab.encode("<x>", false, &mut escaped, &mut pieces, &mut ids), Err(Error::Missing));
+        let n = vocab.encode("  a   b  ", false, &mut escaped, &mut pieces, &mut ids).unwrap();
+        assert_eq!(&ids[..n], &[0, 1, 0, 2]);
+        assert_eq!(vocab.decode_piece(4, &mut escaped), Ok(0));
+        assert_eq!(vocab.decode_piece_with_special(4, &mut escaped, true), Ok(4));
+        assert_eq!(&escaped[..4], b"<x>!");
+        assert_eq!(vocab.decode_piece(5, &mut escaped), Ok(3));
+        assert_eq!(&escaped[..3], b"<u>");
+    }
 
     #[test]
     fn loads_gguf_and_merges_by_score() {

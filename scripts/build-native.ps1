@@ -1,6 +1,8 @@
 param(
     [string]$AppElf,
     [switch]$Desktop,
+    [switch]$LowMemory,
+    [switch]$UsbUhci,
     [switch]$Recovery,
     [switch]$Example,
     [switch]$ExampleFault,
@@ -63,6 +65,7 @@ try {
         $SecureBootKey = (Resolve-Path -LiteralPath $SecureBootKey).Path
     }
     if ($Recovery -and -not $AccountsFile) { throw 'Recovery builds require -AccountsFile' }
+    if ($LowMemory -and -not $Desktop -and -not $Recovery) { throw '-LowMemory requires -Desktop or -Recovery' }
     if ($AccountsFile) {
         if (-not $Desktop -and -not $Recovery) { throw 'Account authentication requires -Desktop or -Recovery' }
         $env:ZI_NATIVE_ACCOUNTS = (Resolve-Path -LiteralPath $AccountsFile).Path
@@ -97,7 +100,11 @@ try {
     $env:ZI_NATIVE_INIT = (Resolve-Path -LiteralPath 'target/native-init/x86_64-unknown-none/release/zi-native-init').Path
     if ($Desktop -or $Recovery) {
         $desktopTarget = if ($Recovery) { 'target/native-desktop-recovery' } else { 'target/native-desktop' }
-        $desktopFeatures = if ($Recovery) { @('--features', 'recovery') } else { @() }
+        if ($LowMemory) { $desktopTarget += '-low-memory' }
+        $features = @()
+        if ($Recovery) { $features += 'recovery' }
+        if ($LowMemory) { $features += 'low-memory' }
+        $desktopFeatures = if ($features.Count) { @('--features', ($features -join ',')) } else { @() }
         & cargo "+$toolchain" rustc --manifest-path native/desktop/Cargo.toml --target x86_64-unknown-none `
             --target-dir $desktopTarget --release --locked --bin zi-native-desktop @desktopFeatures -- `
             '-C' 'link-arg=-pie' '-C' 'link-arg=--no-dynamic-linker' '-C' "link-arg=-T$appLink"
@@ -145,6 +152,7 @@ try {
     if ($AccountsFile) { $features += 'authenticated' }
     if ($StorageExample -or $CryptoExample -or $SyscallFuzz -or $InferenceExample -or $TransformerExample -or $RealModelExample -or $NetworkExample) { $features += 'storage-app' }
     if ($NetworkExample -or $NetworkPolicy) { $features += 'network' }
+    if ($UsbUhci) { $features += 'usb-uhci' }
     $useCanaries = $Production -or $StackProtection -or $CanaryTest
     $kernelToolchain = $toolchain
     $kernelCargoFlags = @()
@@ -164,6 +172,7 @@ try {
         elseif ($NetworkExample) { 'target/native-kernel-network' }
         elseif ($StorageExample -or $CryptoExample -or $SyscallFuzz -or $InferenceExample -or $TransformerExample -or $RealModelExample) { 'target/native-kernel-storage' }
         else { 'target/native-kernel' }
+    if ($UsbUhci) { $kernelTarget += '-usb-uhci' }
     if ($useCanaries) {
         # The Windows GNU host linker cannot reliably open proc-macro objects
         # under a non-ASCII workspace path when rebuilding core for canaries.

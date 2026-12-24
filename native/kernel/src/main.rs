@@ -17,6 +17,8 @@ mod random;
 mod session;
 mod storage_io;
 mod video;
+#[cfg(feature = "usb-uhci")]
+mod uhci;
 
 use core::{
     arch::{
@@ -40,6 +42,8 @@ use zi_native_security::{AuditLog, Capabilities as Caps, EventKind};
 // Accessed only with interrupts disabled on this single-CPU kernel.
 static mut AUDIT: AuditLog<256> = AuditLog::new();
 static mut POWER_CONTROL: Option<zi_native_kernel::acpi::PowerControl> = None;
+static FIRMWARE_DISPLAY: AtomicU64 = AtomicU64::new(0);
+static RESEED_REPORTED: AtomicBool = AtomicBool::new(false);
 #[unsafe(no_mangle)]
 static native_smap_enabled: AtomicBool = AtomicBool::new(false);
 
@@ -151,7 +155,8 @@ fn required_capability(call: u64, mode: u64) -> Caps {
         abi::FILE_OPEN | abi::FILE_WRITE | abi::MAKE_DIRECTORY | abi::REMOVE_PATH => Caps::FILE_WRITE,
         abi::FILE_READ | abi::FILE_SEEK | abi::FILE_CLOSE | abi::FILE_SIZE
         | abi::DIRECTORY_ENTRY | abi::MAP_FILE => Caps::FILE_READ,
-        abi::VIDEO_INIT | abi::VIDEO_PRESENT | abi::VIDEO_PALETTE => Caps::DISPLAY,
+        abi::VIDEO_INIT | abi::VIDEO_PRESENT | abi::VIDEO_PRESENT_BAND | abi::VIDEO_PALETTE
+        | abi::FIRMWARE_DISPLAY_INFO => Caps::DISPLAY,
         abi::KEY_POLL | abi::POINTER | abi::WAIT_INPUT => Caps::INPUT,
         abi::AUDIT_READ => Caps::AUDIT,
         abi::SESSION_INFO | abi::SESSION_CONTROL => Caps::SESSION,
@@ -266,6 +271,7 @@ static mut FILE_PAGES: [[FilePage; abi::MAX_ANONYMOUS_PAGES]; 2] =
     [[NO_FILE; abi::MAX_ANONYMOUS_PAGES]; 2];
 static mut MAILBOX: [Option<u64>; 2] = [None; 2];
 static mut CONFORMANCE: bool = true;
+static mut PROCESS_COUNT: usize = 0;
 static mut SHARED_THREAD: bool = false;
 static mut THREAD_PAGES: Option<u64> = None;
 #[derive(Clone, Copy)]
@@ -463,6 +469,47 @@ unsafe fn space(slot: usize) -> usize {
         0
     } else {
         slot
+    }
+}
+
+/// Snapshot a process while the single-CPU scheduler is stopped in a syscall.
+unsafe fn process_info(index: usize) -> Option<abi::ProcessInfo> {
+    unsafe {
+        if index >= *(&raw const PROCESS_COUNT) { return None; }
+        let owned = &(*(&raw const OWNED))[index];
+        let done = USER_DONE[index].load(Ordering::Acquire);
+        let shared = index == 0 && *(&raw const SHARED_THREAD)
+            && !USER_DONE[1].load(Ordering::Acquire);
+        let current = *(&raw const CURRENT);
+        let now = TICKS.load(Ordering::Relaxed);
+        let thread_state = |slot: usize| {
+            if current == slot + 3 { return abi::PROCESS_RUNNING; }
+            match (*(&raw const WAITING_EVENT))[slot] {
+                Wait::Mailbox => return abi::PROCESS_MAILBOX_WAIT,
+                Wait::Join => return abi::PROCESS_JOIN_WAIT,
+                Wait::None => {}
+            }
+            let wake = (*(&raw const WAKE_AT))[slot];
+            if (now.wrapping_sub(wake) as i64) < 0 {
+                if (*(&raw const WAITING_INPUT))[slot] { abi::PROCESS_INPUT_WAIT }
+                else { abi::PROCESS_SLEEPING }
+            } else { abi::PROCESS_READY }
+        };
+        let mut state = if done { abi::PROCESS_EXITED } else { thread_state(index) };
+        if shared && state != abi::PROCESS_RUNNING
+            && matches!(thread_state(1), abi::PROCESS_RUNNING | abi::PROCESS_READY) {
+            state = thread_state(1);
+        }
+        Some(abi::ProcessInfo {
+            id: index as u64 + 1,
+            state,
+            threads: if done { 0 } else { 1 + u64::from(shared) },
+            committed_pages: owned.count as u64,
+            limit_pages: owned.limit as u64,
+            peak_pages: owned.peak as u64,
+            failed_requests: owned.failures,
+            exit_status: if done { USER_STATUS[index].load(Ordering::Acquire) } else { 0 },
+        })
     }
 }
 
@@ -964,6 +1011,7 @@ unsafe fn initialize_user(bytes: &[u8], count: usize, conformance: bool) -> bool
             audit(process, EventKind::ProcessStart, 0);
         }
     }
+    unsafe { (&raw mut PROCESS_COUNT).write(count); }
     true
 }
 
@@ -1332,10 +1380,25 @@ extern "C" fn native_system_call(frame: *mut u64) -> usize {
                     frame.add(14).write(u64::MAX);
                 }
             }
+            abi::PROCESS_INFO => {
+                // Ordinary applications can inspect their own process. Administrators
+                // and the boot conformance tests may inspect the complete table.
+                let visible = a < 2 && (a as usize == process
+                    || *(&raw const CONFORMANCE) || capabilities(process).contains(Caps::AUDIT));
+                let result = if !visible { 0 } else if let Some(info) = process_info(a as usize) {
+                    if write_user(process, b, info) { 1 } else { u64::MAX }
+                } else { 0 };
+                frame.add(14).write(result);
+            }
             abi::VIDEO_INIT => {
+                #[cfg(feature = "usb-uhci")]
+                { uhci::initialize(); }
                 video::initialize();
                 interrupts::enable_input();
                 frame.add(14).write(0);
+            }
+            abi::FIRMWARE_DISPLAY_INFO => {
+                frame.add(14).write(FIRMWARE_DISPLAY.load(Ordering::Relaxed));
             }
             abi::VIDEO_PRESENT => {
                 let bounds = *frame.add(11);
@@ -1352,6 +1415,19 @@ extern "C" fn native_system_call(frame: *mut u64) -> usize {
                     let _access = UserAccess::begin();
                     let pixels = core::slice::from_raw_parts(a as *const u8, abi::VIDEO_BYTES);
                     video::present(pixels, left, top, right, bottom);
+                    frame.add(14).write(0);
+                }
+            }
+            abi::VIDEO_PRESENT_BAND => {
+                let top = usize::try_from(b).unwrap_or(usize::MAX);
+                if !video::active() || top >= abi::VIDEO_HEIGHT || top % abi::VIDEO_BAND_HEIGHT != 0
+                    || !user_range(process, a, abi::VIDEO_BAND_BYTES as u64, false)
+                {
+                    frame.add(14).write(u64::MAX);
+                } else {
+                    let _access = UserAccess::begin();
+                    let pixels = core::slice::from_raw_parts(a as *const u8, abi::VIDEO_BAND_BYTES);
+                    video::present_band(pixels, top);
                     frame.add(14).write(0);
                 }
             }
@@ -1693,6 +1769,9 @@ extern "C" fn native_timer_interrupt(frame: usize) -> usize {
         session::check_idle();
         let elapsed = *(&raw const INTERVAL);
         let now = TICKS.fetch_add(elapsed, Ordering::Relaxed).wrapping_add(elapsed);
+        if random::periodic_reseed(now) && !RESEED_REPORTED.swap(true, Ordering::Relaxed) {
+            serial(b"ZIYOU native: runtime entropy reseeded\n");
+        }
         if video::active() && video::has_event() { wake_input_waiters(); }
         let workers_idle = DONE[0].load(Ordering::Acquire) && DONE[1].load(Ordering::Acquire);
         let mut interval = if workers_idle { 50 } else { 1 };
@@ -1830,6 +1909,14 @@ extern "C" fn _start(info: *mut BootInfo) -> ! {
             .is_none_or(|e| e > 0x1_0000_0000)
     {
         fatal(b"invalid boot information");
+    }
+    if (1..=16384).contains(&info.display_width) && (1..=16384).contains(&info.display_height) {
+        FIRMWARE_DISPLAY.store(u64::from(info.display_width) | (u64::from(info.display_height) << 32), Ordering::Relaxed);
+        serial(b"ZIYOU native: firmware display ");
+        number(u64::from(info.display_width));
+        serial(b"x");
+        number(u64::from(info.display_height));
+        serial(b"\n");
     }
     if session::ENABLED && info.flags & (zi_native_kernel::protocol::HAS_ENTROPY | zi_native_kernel::protocol::RANDOMIZED_KERNEL)
         != zi_native_kernel::protocol::HAS_ENTROPY | zi_native_kernel::protocol::RANDOMIZED_KERNEL {

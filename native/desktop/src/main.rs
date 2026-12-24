@@ -623,7 +623,7 @@ impl Desktop {
             self.open(View::Home);
         }
     }
-    fn draw(&self, f: &mut Frame, mouse: (u16, u16)) {
+    fn draw(&self, f: &mut Frame, mouse: (u16, u16), clock: u32) {
         f.fill(0, 0, 640, 480, DESKTOP);
         f.fill(0, 0, 640, 59, TITLE);
         f.fill(0, 57, 640, 2, TITLE_LIGHT);
@@ -678,7 +678,7 @@ impl Desktop {
                 View::Clock => {
                     f.text(80, 104, BLACK, b"System clock");
                     f.bevel(80, 138, 260, 52, true);
-                    f.text(100, 155, BLACK, &clock_bytes(sys::clock_time(), true));
+                    f.text(100, 155, BLACK, &clock_bytes(clock, true));
                     f.text(80, 222, MUTED, b"Time is read from the PC real-time clock.");
                 }
                 View::Settings => {
@@ -695,44 +695,51 @@ impl Desktop {
                     );
                     f.text(80, 202, MUTED, b"Press 1 to change the theme.");
                     f.text(80, 244, BLACK, b"Display: VGA 640 x 480");
+                    if let Some((width, height)) = sys::firmware_display_size() {
+                        let mut digits = [0; 10];
+                        f.text(80, 272, MUTED, b"Firmware mode");
+                        f.text(220, 272, BLACK, decimal(width, &mut digits));
+                        f.text(270, 272, BLACK, b"x");
+                        f.text(286, 272, BLACK, decimal(height, &mut digits));
+                    }
                 }
                 View::Tasks => {
-                    f.text(80, 104, BLACK, b"Native process");
-                    f.text(
-                        80,
-                        134,
-                        MUTED,
-                        b"Desktop and applications share one process.",
-                    );
+                    f.text(80, 104, BLACK, b"Native processes");
                     let mut digits = [0; 10];
-                    f.text(80, 180, BLACK, b"Committed pages");
-                    f.text(280, 180, BLACK, decimal(sys::memory_info().0, &mut digits));
-                    f.text(80, 208, BLACK, b"Free physical pages");
+                    let mut y = 136;
+                    for index in 0..2 {
+                        let Ok(Some(info)) = sys::process_info(index) else { continue; };
+                        f.text(80, y, BLACK, b"PID");
+                        f.text(112, y, BLACK, decimal(info.id as u32, &mut digits));
+                        let state: &[u8] = match info.state {
+                            sys::PROCESS_RUNNING => b"Running",
+                            sys::PROCESS_READY => b"Ready",
+                            sys::PROCESS_SLEEPING => b"Sleeping",
+                            sys::PROCESS_INPUT_WAIT => b"Waiting for input",
+                            sys::PROCESS_MAILBOX_WAIT => b"Waiting for message",
+                            sys::PROCESS_JOIN_WAIT => b"Waiting for thread",
+                            sys::PROCESS_EXITED => b"Exited",
+                            _ => b"Unknown",
+                        };
+                        f.text(160, y, MUTED, state);
+                        y += 26;
+                        f.text(80, y, BLACK, b"Committed pages");
+                        f.text(280, y, BLACK, decimal(info.committed_pages as u32, &mut digits));
+                        y += 26;
+                        f.text(80, y, BLACK, b"Peak pages");
+                        f.text(280, y, BLACK, decimal(info.peak_pages as u32, &mut digits));
+                        y += 26;
+                        f.text(80, y, BLACK, b"Allocation failures");
+                        f.text(280, y, BLACK, decimal(info.failed_requests.min(u32::MAX as u64) as u32, &mut digits));
+                        y += 32;
+                    }
+                    f.text(80, y, BLACK, b"Free physical pages");
                     f.text(
                         280,
-                        208,
+                        y,
                         BLACK,
                         decimal(sys::free_pages() as u32, &mut digits),
                     );
-                    if let Ok(profile) = sys::memory_profile() {
-                        f.text(80, 236, BLACK, b"Peak committed pages");
-                        f.text(
-                            280,
-                            236,
-                            BLACK,
-                            decimal(profile.peak_pages as u32, &mut digits),
-                        );
-                        f.text(80, 264, BLACK, b"Allocation failures");
-                        f.text(
-                            280,
-                            264,
-                            BLACK,
-                            decimal(
-                                profile.failed_requests.min(u32::MAX as u64) as u32,
-                                &mut digits,
-                            ),
-                        );
-                    }
                 }
                 View::Browser => {
                     f.text(80, 104, BLACK, b"Browser");
@@ -769,7 +776,7 @@ impl Desktop {
         f.button(4, 452, 90, b"Desktop");
         f.text(112, 457, BLACK, self.view.title());
         f.bevel(550, 452, 85, 26, true);
-        f.text(556, 457, BLACK, &clock_bytes(sys::clock_time(), true));
+        f.text(556, 457, BLACK, &clock_bytes(clock, true));
         let (mx, my) = (usize::from(mouse.0), usize::from(mouse.1));
         for row in 0..13 {
             f.fill(mx, my + row, row / 2 + 1, 1, BLACK);
@@ -858,7 +865,29 @@ impl Desktop {
 }
 
 static mut DESKTOP_STATE: Desktop = Desktop::new();
+#[cfg(not(feature = "low-memory"))]
 static mut PIXELS: [u8; sys::VIDEO_BYTES] = [0; sys::VIDEO_BYTES];
+#[cfg(feature = "low-memory")]
+static mut PIXELS: [u8; sys::VIDEO_BAND_BYTES] = [0; sys::VIDEO_BAND_BYTES];
+
+#[cfg(not(feature = "low-memory"))]
+fn render(desktop: &Desktop, mouse: (u16, u16), clock: u32) -> bool {
+    let pixels = unsafe { &mut *(&raw mut PIXELS) };
+    let mut frame = Frame::new(pixels);
+    desktop.draw(&mut frame, mouse, clock);
+    sys::video_present(frame.bytes(), (0, 0, 640, 480)).is_ok()
+}
+
+#[cfg(feature = "low-memory")]
+fn render(desktop: &Desktop, mouse: (u16, u16), clock: u32) -> bool {
+    let pixels = unsafe { &mut *(&raw mut PIXELS) };
+    for top in (0..sys::VIDEO_HEIGHT).step_by(sys::VIDEO_BAND_HEIGHT) {
+        let mut frame = Frame::band(pixels, top).unwrap();
+        desktop.draw(&mut frame, mouse, clock);
+        if sys::video_present_band(frame.bytes(), top).is_err() { return false; }
+    }
+    true
+}
 
 fn palette(dark: bool) {
     let mut colors = COLORS;
@@ -897,7 +926,6 @@ extern "C" fn _start() -> ! {
     if cfg!(feature = "recovery") {
         d.open(View::Shell);
     }
-    let pixels = unsafe { &mut *(&raw mut PIXELS) };
     let mut mouse = (320, 240, 0);
     let mut clock = u32::MAX;
     let mut redraw = true;
@@ -928,9 +956,7 @@ extern "C" fn _start() -> ! {
             redraw = true;
         }
         if redraw {
-            let mut frame = Frame::new(pixels);
-            d.draw(&mut frame, (mouse.0, mouse.1));
-            if sys::video_present(frame.bytes(), (0, 0, 640, 480)).is_ok() {
+            if render(d, (mouse.0, mouse.1), clock) {
                 if !announced {
                     let _ = sys::write(if cfg!(feature = "recovery") {
                         b"ZIYOU native: RECOVERY_READY\n"

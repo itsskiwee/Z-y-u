@@ -76,6 +76,17 @@ impl Input {
         }
     }
     fn poll(&mut self) {
+        #[cfg(feature = "usb-uhci")]
+        unsafe {
+            super::uhci::poll_input(|event| match event {
+                super::uhci::InputEvent::Scan(scan) => self.accept(scan, false),
+                super::uhci::InputEvent::Mouse { dx, dy, buttons } => {
+                    self.x = (self.x + i16::from(dx)).clamp(0, 639);
+                    self.y = (self.y + i16::from(dy)).clamp(0, 479);
+                    self.buttons = buttons;
+                }
+            });
+        }
         for _ in 0..64 {
             let status = input(0x64);
             if status == 0xff || status & 1 == 0 {
@@ -92,17 +103,17 @@ static mut INPUT: Input = Input::new();
 static mut ACTIVE: bool = false;
 
 const FONT: &[u8; 4096] = include_bytes!("../../../crates/desktop/src/font8x16.bin");
-static mut LOGIN_FRAME: [u8; abi::VIDEO_BYTES] = [0; abi::VIDEO_BYTES];
+static mut LOGIN_FRAME: [u8; abi::VIDEO_BAND_BYTES] = [0; abi::VIDEO_BAND_BYTES];
 
 /// Draw the trusted login screen using kernel-owned memory.
 pub fn login_screen(label: &[u8], value: &[u8], locked: bool) {
-    fn rect(frame: &mut [u8], x: usize, y: usize, width: usize, height: usize, color: u8) {
-        for row in y..(y + height).min(abi::VIDEO_HEIGHT) {
+    fn rect(frame: &mut [u8], top: usize, x: usize, y: usize, width: usize, height: usize, color: u8) {
+        for row in y.max(top)..(y + height).min(top + abi::VIDEO_BAND_HEIGHT) {
             for col in x..(x + width).min(abi::VIDEO_WIDTH) {
-                let offset = row * abi::VIDEO_STRIDE + col / 8;
+                let offset = (row - top) * abi::VIDEO_STRIDE + col / 8;
                 let mask = 0x80 >> (col % 8);
                 for plane in 0..4 {
-                    let byte = &mut frame[plane * abi::VIDEO_STRIDE * abi::VIDEO_HEIGHT + offset];
+                    let byte = &mut frame[plane * abi::VIDEO_STRIDE * abi::VIDEO_BAND_HEIGHT + offset];
                     if color & (1 << plane) != 0 {
                         *byte |= mask;
                     } else {
@@ -112,13 +123,14 @@ pub fn login_screen(label: &[u8], value: &[u8], locked: bool) {
             }
         }
     }
-    fn text(frame: &mut [u8], x: usize, y: usize, color: u8, bytes: &[u8]) {
+    fn text(frame: &mut [u8], top: usize, x: usize, y: usize, color: u8, bytes: &[u8]) {
+        if y + 16 <= top || y >= top + abi::VIDEO_BAND_HEIGHT { return; }
         for (i, &byte) in bytes.iter().enumerate() {
             for row in 0..16 {
                 let bits = FONT[usize::from(byte) * 16 + row];
                 for col in 0..8 {
                     if bits & (0x80 >> col) != 0 {
-                        rect(frame, x + i * 8 + col, y + row, 1, 1, color);
+                        rect(frame, top, x + i * 8 + col, y + row, 1, 1, color);
                     }
                 }
             }
@@ -126,7 +138,6 @@ pub fn login_screen(label: &[u8], value: &[u8], locked: bool) {
     }
     unsafe {
         let frame = &mut *(&raw mut LOGIN_FRAME);
-        frame.fill(0);
         for (index, rgb) in [
             (0, 0x182b3a),
             (1, 0x34576f),
@@ -136,35 +147,22 @@ pub fn login_screen(label: &[u8], value: &[u8], locked: bool) {
         ] {
             palette(index, rgb);
         }
-        rect(frame, 0, 0, 640, 48, 1);
-        rect(frame, 92, 138, 456, 196, 2);
-        rect(frame, 112, 230, 416, 28, 3);
-        text(
-            frame,
-            24,
-            16,
-            3,
-            if locked {
+        for top in (0..abi::VIDEO_HEIGHT).step_by(abi::VIDEO_BAND_HEIGHT) {
+            frame.fill(0);
+            rect(frame, top, 0, 0, 640, 48, 1);
+            rect(frame, top, 92, 138, 456, 196, 2);
+            rect(frame, top, 112, 230, 416, 28, 3);
+            text(frame, top, 24, 16, 3, if locked {
                 b"Ziyou - Session locked"
-            } else {
-                b"Ziyou - Sign in"
-            },
-        );
-        text(
-            frame,
-            112,
-            160,
-            4,
-            if locked {
+            } else { b"Ziyou - Sign in" });
+            text(frame, top, 112, 160, 4, if locked {
                 b"Unlock your session"
-            } else {
-                b"Sign in to your account"
-            },
-        );
-        text(frame, 112, 204, 4, label);
-        text(frame, 120, 236, 4, &value[..value.len().min(48)]);
-        text(frame, 112, 290, 4, b"Press Enter to continue");
-        present(frame, 0, 0, 640, 480);
+            } else { b"Sign in to your account" });
+            text(frame, top, 112, 204, 4, label);
+            text(frame, top, 120, 236, 4, &value[..value.len().min(48)]);
+            text(frame, top, 112, 290, 4, b"Press Enter to continue");
+            present_band(frame, top);
+        }
     }
 }
 
@@ -342,16 +340,31 @@ pub fn clock_time() -> u32 {
 
 /// Bounds are validated by the syscall handler. VGA writes use device memory.
 pub fn present(frame: &[u8], left: usize, top: usize, right: usize, bottom: usize) {
+    present_rows(frame, left, top, right, bottom, abi::VIDEO_HEIGHT, 0);
+}
+
+/// Present a packed, full-width band after bounds validation by the caller.
+pub fn present_band(frame: &[u8], top: usize) {
+    present_rows(frame, 0, top, abi::VIDEO_WIDTH, top + abi::VIDEO_BAND_HEIGHT,
+        abi::VIDEO_BAND_HEIGHT, top);
+}
+
+fn present_rows(frame: &[u8], left: usize, top: usize, right: usize, bottom: usize,
+    source_height: usize, source_top: usize)
+{
     let first = left / 8;
     let end = right.div_ceil(8);
-    for _ in 0..65536 {
-        if input(0x3da) & 8 == 0 {
-            break;
+    // A banded frame waits once at its first band.
+    if source_height == abi::VIDEO_HEIGHT || top == 0 {
+        for _ in 0..65536 {
+            if input(0x3da) & 8 == 0 {
+                break;
+            }
         }
-    }
-    for _ in 0..65536 {
-        if input(0x3da) & 8 != 0 {
-            break;
+        for _ in 0..65536 {
+            if input(0x3da) & 8 != 0 {
+                break;
+            }
         }
     }
     for plane in 0..4 {
@@ -360,7 +373,8 @@ pub fn present(frame: &[u8], left: usize, top: usize, right: usize, bottom: usiz
             let offset = row * abi::VIDEO_STRIDE + first;
             unsafe {
                 asm!("cld", "rep movsb",
-                    inout("rsi") frame.as_ptr().add(plane * abi::VIDEO_STRIDE * abi::VIDEO_HEIGHT + offset) => _,
+                    inout("rsi") frame.as_ptr().add(plane * abi::VIDEO_STRIDE * source_height
+                        + (row - source_top) * abi::VIDEO_STRIDE + first) => _,
                     inout("rdi") ptr::with_exposed_provenance_mut::<u8>(0xa0000 + offset) => _,
                     inout("rcx") (end - first) => _, options(nostack));
             }

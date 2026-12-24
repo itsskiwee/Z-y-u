@@ -91,6 +91,34 @@ pub const NETWORK_RECEIVE: u64 = 49;
 pub const NETWORK_FRAME_BYTES: usize = 1518;
 /// Flush mounted storage and request ACPI S5 power-off.
 pub const POWER_OFF: u64 = 50;
+/// Read one visible process by table index. Returns 1 for a record, 0 for no record.
+pub const PROCESS_INFO: u64 = 51;
+/// Present one full-width, fixed-height VGA band from four packed planes.
+pub const VIDEO_PRESENT_BAND: u64 = 52;
+/// Return the firmware graphics mode as width in the low 32 bits and height
+/// in the high 32 bits, or zero when firmware reported no mode.
+pub const FIRMWARE_DISPLAY_INFO: u64 = 53;
+
+pub const PROCESS_RUNNING: u64 = 1;
+pub const PROCESS_READY: u64 = 2;
+pub const PROCESS_SLEEPING: u64 = 3;
+pub const PROCESS_INPUT_WAIT: u64 = 4;
+pub const PROCESS_MAILBOX_WAIT: u64 = 5;
+pub const PROCESS_JOIN_WAIT: u64 = 6;
+pub const PROCESS_EXITED: u64 = 7;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub id: u64,
+    pub state: u64,
+    pub threads: u64,
+    pub committed_pages: u64,
+    pub limit_pages: u64,
+    pub peak_pages: u64,
+    pub failed_requests: u64,
+    pub exit_status: u64,
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -131,6 +159,8 @@ pub const VIDEO_WIDTH: usize = 640;
 pub const VIDEO_HEIGHT: usize = 480;
 pub const VIDEO_STRIDE: usize = VIDEO_WIDTH / 8;
 pub const VIDEO_BYTES: usize = 4 * VIDEO_STRIDE * VIDEO_HEIGHT;
+pub const VIDEO_BAND_HEIGHT: usize = 32;
+pub const VIDEO_BAND_BYTES: usize = 4 * VIDEO_STRIDE * VIDEO_BAND_HEIGHT;
 
 /// Keyboard values outside the ASCII range.
 pub const KEY_UP: u8 = 0x80;

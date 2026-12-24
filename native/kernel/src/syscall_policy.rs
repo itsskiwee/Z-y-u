@@ -12,7 +12,7 @@ macro_rules! syscall_names {
         SLEEP, FREE_PAGES, WAIT_INPUT, MAP_REGION, UNMAP_REGION, PROTECT_REGION,
         RECEIVE_WAIT, THREAD_WAIT, MEMORY_PROFILE, AUDIT_READ, RANDOM_BYTES,
         SESSION_INFO, SESSION_CONTROL, NETWORK_INIT, NETWORK_TRANSMIT,
-        NETWORK_RECEIVE, POWER_OFF }
+        NETWORK_RECEIVE, POWER_OFF, PROCESS_INFO, VIDEO_PRESENT_BAND, FIRMWARE_DISPLAY_INFO }
     };
 }
 macro_rules! mask {
@@ -82,6 +82,7 @@ mod tests {
             assert!(Policy::parse(bad).is_none());
         }
         assert!(Policy::default_policy().allows(crate::abi::POWER_OFF));
-        assert!(!Policy::default_policy().allows(51));
+        assert!(Policy::default_policy().allows(crate::abi::PROCESS_INFO));
+        assert!(!Policy::default_policy().allows(54));
     }
 }

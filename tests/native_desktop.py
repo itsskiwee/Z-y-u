@@ -111,6 +111,7 @@ def main():
     parser.add_argument("--memory", default="128M")
     parser.add_argument("--image", type=Path, default=ROOT / "build/ziy-native.iso")
     parser.add_argument("--screenshots", type=Path)
+    parser.add_argument("--usb-storage", action="store_true", help="attach the disposable data disk over UHCI")
     args = parser.parse_args()
     qemu = os.environ.get("QEMU_X64") or shutil.which("qemu-system-x86_64")
     if not qemu:
@@ -133,8 +134,12 @@ def main():
                    "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=off",
                    "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
                    "-drive", "if=pflash,format=raw,file=vars.fd", "-boot", "d",
-                   "-drive", "if=ide,media=cdrom,format=raw,file=boot.iso",
-                   "-drive", "if=ide,index=3,format=raw,file=data.img,cache=writeback"]
+                   "-drive", "if=ide,media=cdrom,format=raw,file=boot.iso"]
+        if args.usb_storage:
+            command += ["-device", "piix3-usb-uhci,id=uhci", "-drive", "if=none,id=usbdata,format=raw,file=data.img,cache=writeback",
+                        "-device", "usb-storage,bus=uhci.0,port=1,drive=usbdata"]
+        else:
+            command += ["-drive", "if=ide,index=3,format=raw,file=data.img,cache=writeback"]
         process = subprocess.Popen(command, cwd=folder, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         monitor = None
@@ -150,6 +155,8 @@ def main():
             monitor.key("f1")
             wait_for(log, "ZIYOU native: PS/2 input interrupt", process)
             wait_for(log, "ZIYOU native: VIEW Files", process)
+            if args.usb_storage:
+                wait_for(log, "ZIYOU native: FAT32 data volume mounted on USB", process, 60)
             files = monitor.screenshot(shots / "native-files.ppm")
             if files == home:
                 raise AssertionError("F1 did not open Files")

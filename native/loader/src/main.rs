@@ -49,10 +49,45 @@ struct BootServices {
 
 const RNG_GUID: Guid = Guid { a: 0x3152bca5, b: 0xeade, c: 0x433d,
     d: [0x86, 0x2e, 0xc0, 0x1c, 0xdc, 0x29, 0x1f, 0x44] };
+const GOP_GUID: Guid = Guid { a: 0x9042a9de, b: 0x23dc, c: 0x4a38,
+    d: [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a] };
+#[repr(C)]
+struct GraphicsOutput { query: usize, set: usize, blt: usize, mode: *const GraphicsMode }
+#[repr(C)]
+struct GraphicsMode {
+    max_mode: u32, mode: u32, info: *const GraphicsInfo, info_bytes: usize,
+    framebuffer: u64, framebuffer_bytes: usize,
+}
+#[repr(C)]
+struct GraphicsInfo { version: u32, width: u32, height: u32 }
 #[repr(C)]
 struct RngProtocol { get_info: usize, get_rng: usize }
 type LocateProtocol = unsafe extern "efiapi" fn(*const Guid, *mut (), *mut *mut ()) -> usize;
 type GetRng = unsafe extern "efiapi" fn(*mut RngProtocol, *const Guid, usize, *mut u8) -> usize;
+
+/// Read the firmware's current graphics mode before boot services end.
+unsafe fn display_size(boot: *const BootServices) -> (u32, u32) {
+    unsafe {
+        if (*boot).header.size < (mem::size_of::<Header>() + 38 * mem::size_of::<usize>()) as u32 {
+            return (0, 0);
+        }
+        let address = (*boot).functions[37];
+        if address == 0 { return (0, 0); }
+        let locate: LocateProtocol = mem::transmute(address);
+        let mut protocol: *mut () = ptr::null_mut();
+        if locate(&GOP_GUID, ptr::null_mut(), &mut protocol) != 0 || protocol.is_null() {
+            return (0, 0);
+        }
+        let mode = (*protocol.cast::<GraphicsOutput>()).mode;
+        if mode.is_null() || (*mode).mode >= (*mode).max_mode
+            || (*mode).info.is_null() || (*mode).info_bytes < mem::size_of::<GraphicsInfo>()
+        { return (0, 0); }
+        let info = &*(*mode).info;
+        if (1..=16384).contains(&info.width) && (1..=16384).contains(&info.height) {
+            (info.width, info.height)
+        } else { (0, 0) }
+    }
+}
 
 unsafe fn entropy(boot: *const BootServices) -> Option<[u8; 40]> {
     let mut bytes = [0u8; 40];
@@ -412,6 +447,7 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const SystemTable) -> 
         return ERROR | 2;
     }
     let acpi_rsdp = unsafe { acpi_rsdp(system) };
+    let (display_width, display_height) = unsafe { display_size(boot) };
     let (alloc, get_map, exit): (Allocate, GetMap, Exit) = unsafe {
         (
             mem::transmute((*boot).functions[2]),
@@ -488,6 +524,8 @@ unsafe extern "efiapi" fn efi_main(image: usize, system: *const SystemTable) -> 
                     | if random_base.is_some() { protocol::RANDOMIZED_KERNEL } else { 0 },
                 entropy: seed,
                 acpi_rsdp,
+                display_width,
+                display_height,
             });
         }
         if unsafe { exit(image, key) } == 0 {

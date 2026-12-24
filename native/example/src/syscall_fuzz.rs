@@ -40,6 +40,9 @@ pub fn run() -> u64 {
             (sys::UNMAP_REGION, address, u64::MAX, 0, 0),
             (sys::PROTECT_REGION, address, u64::MAX, random, 0),
             (sys::MEMORY_LIMIT, u64::MAX, 0, 0, 0),
+            (sys::PROCESS_INFO, 0, address, 0, 0),
+            (sys::VIDEO_PRESENT_BAND, address, random, 0, 0),
+            (sys::FIRMWARE_DISPLAY_INFO, 0, 0, 0, 0),
             (1000 + (random & 0xffff), random, random, random, random),
         ] {
             if call(number, a, b, c, d) != u64::MAX { return 61; }

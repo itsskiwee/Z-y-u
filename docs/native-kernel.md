@@ -22,6 +22,12 @@ python tests/native.py --cpu max --require-avx
 
 .\scripts\build-native.ps1 -Desktop
 python tests/native_desktop.py
+.\scripts\build-native.ps1 -Desktop -LowMemory
+python tests/native_desktop.py --memory 64M
+.\scripts\build-native.ps1 -Desktop -UsbUhci
+python tests/native_usb.py
+python tests/native_desktop.py --usb-storage
+python tests/native_shutdown.py --controller USB
 # Builds a disposable authenticated desktop and replaces build/ziy-native.iso.
 python tests/native_auth.py
 
@@ -59,6 +65,8 @@ logs and workload samples under `build/`.
 
 ```powershell
 python tests/native_endurance.py --seconds 15 --interval 3
+# Require a hardware-assisted reseed during the smoke test.
+python tests/native_endurance.py --seconds 70 --interval 15 --cpu max --require-reseed
 python tests/native_endurance.py --hours 24
 python tests/native_endurance.py --hours 72
 ```
@@ -80,6 +88,13 @@ volume. Bare, MBR and GPT layouts are supported. I/O is polled and runs with
 interrupts disabled. The kernel never formats a disk. Writes go to the mounted
 volume, so back up real data before booting. The desktop applications share one
 process and do not yet have the full feature set of the i686 desktop.
+
+The optional `-LowMemory` build renders the desktop in 32-row bands using a
+10,240-byte buffer. Settings shows the firmware GOP resolution when available.
+The active desktop display remains 640 × 480 VGA. The optional `-UsbUhci`
+build supports directly attached UHCI boot-protocol keyboards, mice and
+Bulk-Only 512-byte block storage. It also enables USB as a FAT32 data-volume
+controller. Hubs, hotplug, EHCI, xHCI and physical-device testing remain open.
 
 ## Address spaces and scheduling
 
@@ -122,12 +137,16 @@ wraps the experimental interface.
 | 45–46 | Session identity and control |
 | 47–49 | Capability-gated Ethernet initialization and frame I/O |
 | 50 | Administrator-capable, storage-synchronized ACPI power-off |
+| 51 | Kernel process information and visibility checks |
+| 52 | Capability-gated banded video presentation |
+| 53 | Capability-gated firmware display information |
 
 Launch capabilities restrict native device access. The desktop and built-in
 storage examples receive the capabilities selected by the build. An arbitrary
 `-AppElf` receives no device capabilities. The kernel random generator uses
 ChaCha20 seeded by the firmware RNG or RDRAND at boot. It fails closed when
-boot entropy is unavailable. The loader randomizes kernel placement when
+boot entropy is unavailable. The kernel attempts periodic RDSEED or RDRAND
+reseeding when those CPU instructions are available. The loader randomizes kernel placement when
 entropy is available, and the kernel randomizes PIE, user stack and region placement.
 Authenticated builds require boot entropy and a randomized kernel. The bounded audit ring records
 process and access events. Persistent auditing and general per-process credentials
@@ -170,26 +189,28 @@ current ISO. Run it before building media for your own accounts.
 
 ## Native inference
 
-The [tensor library](../native/tensor/src/lib.rs) streams F32, F16, Q4_0, Q8_0,
-Q4_K, Q5_K and Q6_K tensors. The [decoder](../native/tensor/src/decoder.rs) supports dense
+The [tensor library](../native/tensor/src/lib.rs) streams F32, F16, BF16, Q4_0,
+Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K tensors. The [decoder](../native/tensor/src/decoder.rs) supports dense
 Llama GGUF models with unscaled RoPE, RMS normalization, grouped-query causal
 attention and SwiGLU. Unsupported tensor layouts and architectures are rejected.
 Callers supply bounded scratch and KV storage and can stream greedy tokens.
 
 The [tokenizer](../native/tensor/src/tokenizer.rs) loads Llama vocabularies and
-implements score-based BPE with space escaping and byte fallback. Model-specific
-Unicode normalization and embedded special-token recognition remain open.
+implements score-based BPE with space escaping, byte fallback, optional
+special-token recognition and space collapsing. Unsupported Unicode normalizers
+and precompiled character maps are rejected.
 The synthetic [fixture](../tests/fixtures/native-llama.gguf) is reproducible
 with `python scripts/make-native-llama-fixture.py --check` and has independent
 Python reference logits. K-quant decoding is checked against vectors generated
-by pinned upstream GGML code using `scripts/make-native-kquant-reference.py`.
+by pinned upstream GGML code using `scripts/make-native-kquant-reference.py`
+and `scripts/make-native-quant-reference.py`.
 Reproducing those vectors requires network access and a C compiler.
 
 The transformer example emits a versioned JSON benchmark record over serial.
 The test runner can export records to a new JSON file. Measurements include
 prefill time, streaming generation time, backend, token counts and required
 workspace and KV bytes. Generation time includes serial output. The current
-fixture is synthetic. Real-model compatibility remains unverified.
+fixture is synthetic. The real-model smoke tests cover the models listed below.
 
 The [local ATLAS adapter](../scripts/atlas_native_bench.py) converts exports into
 versioned reports. It compares runs only when model, backend, controller,

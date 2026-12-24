@@ -215,6 +215,15 @@ pub fn ticks() -> u64 {
 pub fn process_id() -> u64 {
     call(PROCESS_ID, 0, 0) as u64
 }
+/// Read a process from the visible process table. Indices may contain gaps.
+pub fn process_info(index: usize) -> Result<Option<ProcessInfo>, ()> {
+    let mut info = ProcessInfo::default();
+    match call(PROCESS_INFO, index as u64, &mut info as *mut _ as u64) {
+        0 => Ok(None),
+        1 => Ok(Some(info)),
+        _ => Err(()),
+    }
+}
 pub fn thread_id() -> u64 {
     call(THREAD_ID, 0, 0) as u64
 }
@@ -283,6 +292,15 @@ pub fn video_init() -> Result<(), ()> {
     result(call(VIDEO_INIT, 0, 0))
 }
 
+/// Firmware graphics mode at boot, when reported by UEFI. The desktop uses VGA.
+pub fn firmware_display_size() -> Option<(u32, u32)> {
+    let packed = call(FIRMWARE_DISPLAY_INFO, 0, 0);
+    if packed <= 0 { return None; }
+    let width = packed as u32;
+    let height = (packed as u64 >> 32) as u32;
+    (width != 0 && height != 0).then_some((width, height))
+}
+
 /// Present a rectangle from a complete four-plane 640×480 frame.
 pub fn video_present(frame: &[u8], bounds: (u16, u16, u16, u16)) -> Result<(), ()> {
     let (left, top, right, bottom) = bounds;
@@ -294,6 +312,14 @@ pub fn video_present(frame: &[u8], bounds: (u16, u16, u16, u16)) -> Result<(), (
     let start = u64::from(left) | (u64::from(top) << 16);
     let end = u64::from(right) | (u64::from(bottom) << 16);
     result(call3(VIDEO_PRESENT, frame.as_ptr() as u64, start, end))
+}
+
+/// Present a four-plane, full-width band at an aligned screen row.
+pub fn video_present_band(band: &[u8], top: usize) -> Result<(), ()> {
+    if band.len() != VIDEO_BAND_BYTES || top >= VIDEO_HEIGHT || top % VIDEO_BAND_HEIGHT != 0 {
+        return Err(());
+    }
+    result(call(VIDEO_PRESENT_BAND, band.as_ptr() as u64, top as u64))
 }
 
 /// Set a VGA palette entry using 8-bit RGB components.

@@ -162,6 +162,8 @@ pub enum Disk {
     Ata(Ata),
     Ahci(super::ahci::Ahci),
     Nvme(super::nvme::Nvme),
+    #[cfg(feature = "usb-uhci")]
+    Usb(super::uhci::UsbDisk),
 }
 impl Disk {
     fn blocks(&self) -> u64 {
@@ -169,6 +171,8 @@ impl Disk {
             Self::Ata(d) => d.blocks,
             Self::Ahci(d) => d.blocks(),
             Self::Nvme(d) => d.blocks(),
+            #[cfg(feature = "usb-uhci")]
+            Self::Usb(d) => d.blocks(),
         }
     }
 }
@@ -206,6 +210,14 @@ impl BlockDevice for Disk {
                 }
                 Ok(())
             }
+            #[cfg(feature = "usb-uhci")]
+            Self::Usb(d) => {
+                if buf.len() % 512 != 0 || lba.checked_add((buf.len() / 512) as u64).is_none_or(|e| e > d.blocks()) {
+                    return Err(Error::Range);
+                }
+                for (i, sector) in buf.chunks_exact_mut(512).enumerate() { d.read_sector(lba + i as u64, sector)?; }
+                Ok(())
+            }
         }
     }
     fn write_blocks(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
@@ -237,6 +249,14 @@ impl BlockDevice for Disk {
                 }
                 Ok(())
             }
+            #[cfg(feature = "usb-uhci")]
+            Self::Usb(d) => {
+                if buf.len() % 512 != 0 || lba.checked_add((buf.len() / 512) as u64).is_none_or(|e| e > d.blocks()) {
+                    return Err(Error::Range);
+                }
+                for (i, sector) in buf.chunks_exact(512).enumerate() { d.write_sector(lba + i as u64, sector)?; }
+                Ok(())
+            }
         }
     }
     fn flush(&mut self) -> Result<(), Error> {
@@ -244,6 +264,8 @@ impl BlockDevice for Disk {
             Self::Ata(d) => d.flush(),
             Self::Ahci(d) => d.flush(),
             Self::Nvme(d) => d.flush(),
+            #[cfg(feature = "usb-uhci")]
+            Self::Usb(d) => d.flush(),
         }
     }
 }
@@ -294,6 +316,10 @@ unsafe fn mount() -> bool {
             if mount_disk(Disk::Nvme(disk), b"NVMe") {
                 return true;
             }
+        }
+        #[cfg(feature = "usb-uhci")]
+        if let Ok(disk) = super::uhci::UsbDisk::discover() {
+            if mount_disk(Disk::Usb(disk), b"USB") { return true; }
         }
         false
     }

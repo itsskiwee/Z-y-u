@@ -1,24 +1,35 @@
 //! Native desktop drawing and path helpers.
 #![no_std]
 
-use ziy_native_sdk::{VIDEO_BYTES, VIDEO_HEIGHT, VIDEO_STRIDE, VIDEO_WIDTH};
+use ziy_native_sdk::{VIDEO_BAND_BYTES, VIDEO_BAND_HEIGHT, VIDEO_BYTES, VIDEO_HEIGHT, VIDEO_STRIDE, VIDEO_WIDTH};
 
 const FONT: &[u8; 4096] = include_bytes!("../../../crates/desktop/src/font8x16.bin");
+#[cfg(test)]
 const PLANE: usize = VIDEO_STRIDE * VIDEO_HEIGHT;
 
 /// A four-plane VGA frame. The caller owns its storage.
-pub struct Frame<'a>(&'a mut [u8; VIDEO_BYTES]);
+pub struct Frame<'a> {
+    bytes: &'a mut [u8],
+    top: usize,
+    height: usize,
+}
 
 impl<'a> Frame<'a> {
     pub fn new(bytes: &'a mut [u8; VIDEO_BYTES]) -> Self {
-        Self(bytes)
+        Self { bytes, top: 0, height: VIDEO_HEIGHT }
+    }
+    /// Draw into a fixed-height band using screen coordinates.
+    pub fn band(bytes: &'a mut [u8; VIDEO_BAND_BYTES], top: usize) -> Option<Self> {
+        if top >= VIDEO_HEIGHT || top % VIDEO_BAND_HEIGHT != 0 { return None; }
+        Some(Self { bytes, top, height: VIDEO_BAND_HEIGHT })
     }
     pub fn bytes(&self) -> &[u8] {
-        self.0
+        self.bytes
     }
     pub fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, color: u8) {
         let right = x.saturating_add(w).min(VIDEO_WIDTH);
-        let bottom = y.saturating_add(h).min(VIDEO_HEIGHT);
+        let bottom = y.saturating_add(h).min(self.top + self.height);
+        let y = y.max(self.top);
         if x >= right || y >= bottom {
             return;
         }
@@ -27,9 +38,9 @@ impl<'a> Frame<'a> {
                 let lo = x.saturating_sub(col * 8).min(8);
                 let hi = right.saturating_sub(col * 8).min(8);
                 let mask = (0xffu16 >> lo) as u8 & (0xffu16 << (8 - hi)) as u8;
-                let at = row * VIDEO_STRIDE + col;
+                let at = (row - self.top) * VIDEO_STRIDE + col;
                 for plane in 0..4 {
-                    let byte = &mut self.0[plane * PLANE + at];
+                    let byte = &mut self.bytes[plane * VIDEO_STRIDE * self.height + at];
                     if color & (1 << plane) != 0 {
                         *byte |= mask;
                     } else {
@@ -173,5 +184,30 @@ mod tests {
         assert_eq!(data[479 * VIDEO_STRIDE + 1], 0xc0);
         assert_eq!(data[2 * PLANE + 479 * VIDEO_STRIDE], 1);
         assert_eq!(data[PLANE + 479 * VIDEO_STRIDE], 0);
+    }
+
+    #[test]
+    fn bands_match_full_frame_across_boundaries() {
+        fn draw(frame: &mut Frame<'_>) {
+            frame.fill(0, 0, VIDEO_WIDTH, VIDEO_HEIGHT, 2);
+            frame.bevel(13, 22, 180, 85, false);
+            frame.text(20, 27, 7, b"Across bands");
+            frame.fill(630, 475, 20, 20, 15);
+        }
+        let mut full = [0; VIDEO_BYTES];
+        draw(&mut Frame::new(&mut full));
+        let mut band = [0; VIDEO_BAND_BYTES];
+        for top in (0..VIDEO_HEIGHT).step_by(VIDEO_BAND_HEIGHT) {
+            let mut frame = Frame::band(&mut band, top).unwrap();
+            draw(&mut frame);
+            for plane in 0..4 {
+                let src = plane * VIDEO_STRIDE * VIDEO_BAND_HEIGHT;
+                let dst = plane * PLANE + top * VIDEO_STRIDE;
+                let len = VIDEO_STRIDE * VIDEO_BAND_HEIGHT;
+                assert_eq!(&band[src..src + len], &full[dst..dst + len]);
+            }
+        }
+        assert!(Frame::band(&mut band, 1).is_none());
+        assert!(Frame::band(&mut band, VIDEO_HEIGHT).is_none());
     }
 }

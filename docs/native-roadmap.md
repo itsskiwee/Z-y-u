@@ -13,7 +13,7 @@ The default build still produces a serial-only native image. Use
 - [x] Connect desktop applications to native FAT32. Files and Shell use the native filesystem API.
 - [x] Replace the legacy 4 KiB file limitation. Native files stream in 4 KiB transfers and support larger files. The prototype editor limits edits to 8 KiB.
 - [x] Replace the legacy 12-entry storage limitation. Directory lookup is indexed and the storage test covers 16 entries.
-- [ ] **Partial** Unify memory and process monitoring. Tasks shows the desktop process's committed and peak pages, allocation failures, and free physical pages.
+- [ ] **Partial** Unify memory and process monitoring. Tasks reads the kernel process table, scheduler state, committed and peak pages, allocation failures, and free physical pages. The desktop applications still share one process.
 - [ ] **Partial** Verify the unified desktop within 16 MiB. QEMU desktop tests pass at 64 and 128 MiB. The 16–32 MiB runs produced no firmware serial output, and the 48 MiB run reached the firmware shell.
 
 ## Phase 2 — Complete kernel architecture
@@ -31,8 +31,8 @@ The default build still produces a serial-only native image. Use
 ## Phase 3 — Enforce memory efficiency
 
 - [ ] **Partial** Hard subsystem memory budgets. Native processes have a configurable limit within a fixed 272-page ceiling. Other subsystems need independent budgets.
-- [ ] Automatic cache reclamation. FAT uses two fixed 512-byte caches.
-- [ ] Low-memory graphics mode. The prototype uses one fixed four-plane frame.
+- [ ] **Partial** Automatic cache reclamation. FAT uses two fixed 512-byte caches with replacement and writeback. Dynamic cache reclamation remains open.
+- [x] Low-memory graphics mode. The optional `-LowMemory` desktop renders 32-row bands using a 10,240-byte buffer. QEMU desktop workflows pass at 64 MiB.
 - [ ] On-demand system services. Device probing is lazy, and the desktop applications share a process.
 - [x] Bounded network buffers. The optional NE2000 driver and socket library use fixed frame, socket and caller-supplied payload buffers.
 - [ ] **Partial** Shared executable pages. The conformance loader shares image pages between its two test processes.
@@ -43,12 +43,12 @@ The default build still produces a serial-only native image. Use
 ## Phase 4 — Make it physically usable
 
 - [ ] Physical BIOS and UEFI boot testing. QEMU coverage exists. Physical testing remains open.
-- [ ] USB controller support.
-- [ ] USB keyboard and mouse. The native desktop currently uses PS/2.
-- [ ] USB mass storage.
+- [ ] **Partial** USB controller support. The opt-in UHCI driver supports two directly attached devices. Hubs, hotplug, EHCI and xHCI remain open.
+- [ ] **Partial** USB keyboard and mouse. UHCI boot-protocol HID input passes QEMU tests. Physical devices remain unverified.
+- [ ] **Partial** USB mass storage. UHCI Bulk-Only Transport with 512-byte SCSI blocks passes QEMU FAT32 persistence and shutdown tests. Physical devices remain unverified.
 - [ ] **Partial** Native Ethernet driver. The optional ISA NE2000 driver passes QEMU TCP and UDP tests at port `0x300`. Physical hardware remains unverified.
 - [ ] **Partial** General socket API. The native userspace library provides bounded IPv4 TCP and UDP sockets for one NIC owner. Kernel socket multiplexing and IPv6 remain open.
-- [ ] Display resolution detection. The native desktop programs fixed 640 × 480 VGA.
+- [x] Display resolution detection. The loader reports the UEFI GOP mode when available, and Settings displays it. The desktop continues to program 640 × 480 VGA.
 - [ ] **Partial** Safe physical shutdown. An administrator can request shutdown from the native shell after file handles close and FAT32 is synchronized. QEMU S5 and persistence pass. Physical hardware remains unverified.
 - [ ] **Partial** ACPI power management. The UEFI path discovers checksummed ACPI tables and supports conventional system-I/O S5. Other sleep states, hardware-reduced ACPI and BIOS boot remain open.
 
@@ -56,7 +56,7 @@ The default build still produces a serial-only native image. Use
 
 - [x] Separate user identities. Authenticated desktop builds provision distinct UIDs and primary GIDs. QEMU tests cover login, locking, logout and isolation.
 - [ ] **Partial** Administrator privilege separation. Administrators can access all paths and the audit ring. Standard accounts are restricted to their home and primary-group paths. General process credentials remain open.
-- [ ] **Partial** System-wide secure randomness. The native syscall uses a ChaCha20 generator seeded by firmware RNG or RDRAND. Boot entropy is required for authenticated sessions. Runtime reseeding remains open.
+- [ ] **Partial** System-wide secure randomness. The native syscall uses a ChaCha20 generator seeded by firmware RNG or RDRAND. The kernel attempts periodic RDSEED or RDRAND reseeding. Boot entropy is required for authenticated sessions; hardware without these instructions cannot reseed at runtime.
 - [ ] **Partial** Native filesystem permissions. Authenticated builds enforce kernel path rules for home and group directories. FAT32 has no persistent per-file ownership or permission bits.
 - [ ] **Partial** Complete syscall validation. The native kernel checks user ranges, capabilities and optional signed-in-kernel syscall allowlists. The ABI and fault paths still require broader security testing.
 - [ ] **Partial** Signed packages. The signing format and verification primitive exist. Native package installation and enforcement remain open.
@@ -67,8 +67,8 @@ The default build still produces a serial-only native image. Use
 
 ## Phase 6 — Demonstrate native AI
 
-- [ ] **Partial** Complete GGUF model loading. Dense, unscaled Llama models and F32, F16, Q4_0, Q8_0, Q4_K, Q5_K and Q6_K tensors are supported within the implemented layout. Other architectures and quantizations remain open.
-- [ ] **Partial** Implement tokenizer. The native library loads Llama vocabularies and supports score-based BPE, space escaping and byte fallback. Model-specific normalization and embedded special-token handling remain open.
+- [ ] **Partial** Complete GGUF model loading. Dense, unscaled Llama models and F32, F16, BF16, Q4_0, Q4_1, Q5_0, Q5_1, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K and Q6_K tensors are supported within the implemented layout. Other architectures and quantizations remain open.
+- [ ] **Partial** Implement tokenizer. The native library supports score-based BPE, space escaping, byte fallback, optional literal special-token parsing and space collapsing. Unicode normalizers and precompiled character maps remain unsupported and are rejected.
 - [ ] **Partial** Implement transformer execution. The native decoder runs dense Llama blocks with grouped-query attention, RoPE and SwiGLU.
 - [ ] **Partial** Implement attention and normalization. Causal attention, softmax and RMS normalization are covered by a synthetic reference fixture.
 - [x] Implement bounded KV cache. The caller supplies a fixed buffer and context limit.
@@ -82,9 +82,14 @@ The default build still produces a serial-only native image. Use
 The host tests compare decoder logits against an independent Python reference.
 The native QEMU example loads the same synthetic fixture from FAT32 and checks
 the results. A checksum-verified stories260K model also passed native tokenization
-and generation in QEMU. The stories15M Q4_0 model passed host inference. Broader
-model compatibility, sustained generation, physical hardware and 16 MiB native
-desktop operation remain open.
+and generation in QEMU. The stories15M Q4_0 model passed host inference. New
+quantization tests compare decoded blocks with pinned upstream GGML output.
+
+QEMU desktop workflows pass with the banded renderer at 64 MiB. The optional
+UHCI configuration passes keyboard, mouse, USB FAT32 persistence and shutdown
+tests. A 70-second run also exercises runtime entropy reseeding. The 16 MiB
+boot attempt produced no firmware serial output. Broader model compatibility,
+physical hardware and full 24-hour and 72-hour endurance runs remain open.
 
 See [native kernel](native-kernel.md) for build commands and implementation
 limits. The [GGUF specification](https://github.com/ggml-org/ggml/blob/master/docs/gguf.md)

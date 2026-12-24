@@ -16,3 +16,4 @@ pub mod protocol;
 pub mod slab;
 pub mod storage;
 pub mod syscall_policy;
+pub mod random_core;

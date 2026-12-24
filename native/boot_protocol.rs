@@ -1,6 +1,6 @@
 //! Shared, versioned handoff between the native UEFI loader and kernel.
 pub const MAGIC: u64 = 0x5a49_594f_5558_3634;
-pub const VERSION: u64 = 3;
+pub const VERSION: u64 = 4;
 pub const HAS_ENTROPY: u64 = 1;
 pub const RANDOMIZED_KERNEL: u64 = 2;
 
@@ -19,6 +19,9 @@ pub struct BootInfo {
     pub entropy: [u8; 32],
     /// Physical address of the firmware ACPI root pointer, or zero.
     pub acpi_rsdp: u64,
+    /// Current UEFI graphics mode, or zero dimensions when GOP is unavailable.
+    pub display_width: u32,
+    pub display_height: u32,
 }
 
 /// The common prefix of a UEFI memory descriptor. The firmware supplies its stride.

@@ -24,6 +24,8 @@ def main():
     duration.add_argument("--seconds", type=float, help="short smoke run")
     parser.add_argument("--interval", type=float, default=60, help="seconds between view changes")
     parser.add_argument("--image", type=Path, default=ROOT / "build/ziy-native.iso")
+    parser.add_argument("--cpu", default="qemu64,+nx", help="QEMU CPU model")
+    parser.add_argument("--require-reseed", action="store_true", help="require a runtime entropy reseed in the guest")
     parser.add_argument("--output", type=Path, help="new directory for logs")
     args = parser.parse_args()
     seconds = args.seconds if args.seconds is not None else args.hours * 3600
@@ -46,7 +48,7 @@ def main():
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             port = reservation.getsockname()[1]
-        command = [qemu, "-machine", "pc", "-cpu", "qemu64,+nx", "-m", "128M",
+        command = [qemu, "-machine", "pc", "-cpu", args.cpu, "-m", "128M",
                    "-display", "none", "-serial", "file:serial.log", "-no-reboot",
                    "-qmp", f"tcp:127.0.0.1:{port},server=on,wait=off",
                    "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
@@ -109,6 +111,8 @@ def main():
                 monitor.key(key)
                 wait_for(marker, offset)
                 count += 1
+                if args.require_reseed and b"ZIYOU native: runtime entropy reseeded" not in log.read_bytes():
+                    raise AssertionError("Guest did not report a runtime entropy reseed")
                 samples.write(json.dumps({"elapsed_seconds": round(time.monotonic() - start, 3),
                                           "view": key, "sample": count}) + "\n")
                 samples.flush()
