@@ -14,7 +14,9 @@ task_fault_address: .zero 4
 .align 8
 task_gdt:
     .quad 0, 0x00cf9a000000ffff, 0x00cf92000000ffff
-    .quad 0x00cffa000000ffff, 0x00cff2000000ffff
+    /* User code ends at 5 MiB, where data begins. i386 pages have no NX bit,
+       so this limit keeps the data, heap and stack non-executable. */
+    .quad 0x00c0fa00000004ff, 0x00cff2000000ffff
     .word 103, tss
     .byte 0, 0x89, 0, 0
 task_gdtr:

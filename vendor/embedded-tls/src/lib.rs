@@ -82,7 +82,12 @@ pub use handshake::certificate_verify::CertificateVerify;
 pub use rand_core::{CryptoRng, CryptoRngCore};
 
 #[cfg(feature = "webpki")]
-pub mod webpki;
+compile_error!("the bundled webpki verifier is disabled until hostname and chain validation are reviewed; supply a TlsVerifier");
+
+// This verifier does not check basicConstraints, so any leaf certificate could
+// act as an authority. Use a WebPKI verifier through `TlsVerifier` instead.
+#[cfg(feature = "rustpki")]
+compile_error!("the rustpki verifier is disabled because it accepts forged certificate chains");
 
 #[cfg(feature = "rustpki")]
 mod der_certificate;

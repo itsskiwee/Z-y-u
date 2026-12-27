@@ -221,14 +221,19 @@ impl Storage {
     /// Write the inactive bank, flush, then publish a new directory in the
     /// other sector. A reset before publication leaves the previous copy usable.
     pub fn change(&mut self, path: &[u8], contents: Option<&[u8]>) -> Result<()> {
-        self.update(path, contents, false)
+        self.update(path, contents, false, None)
     }
 
     pub fn mkdir(&mut self, path: &[u8]) -> Result<()> {
-        self.update(path, Some(b""), true)
+        self.update(path, Some(b""), true, None)
     }
 
-    fn update(&mut self, path: &[u8], contents: Option<&[u8]>, directory: bool) -> Result<()> {
+    pub fn create(&mut self, path: &[u8], contents: &[u8], directory: bool, mode: u16) -> Result<()> {
+        if mode > 0o777 || (directory && !contents.is_empty()) { return Err(INVALID); }
+        self.update(path, Some(contents), directory, Some(mode))
+    }
+
+    fn update(&mut self, path: &[u8], contents: Option<&[u8]>, directory: bool, initial_mode: Option<u16>) -> Result<()> {
         let key = path.strip_prefix(b"data/").ok_or(READ_ONLY)?;
         if !valid_path(key) {
             return Err(INVALID);
@@ -237,8 +242,9 @@ impl Storage {
             return Err(TOO_BIG);
         }
         self.mount()?;
+        if initial_mode.is_some() && self.lookup(key).is_some() { return Err(PERMISSION); }
         self.traverse(key, contents.is_none() || self.lookup(key).is_none())?;
-        let mut permissions = if directory { 0o777 } else { 0o666 };
+        let mut permissions = initial_mode.unwrap_or(if directory { 0o777 } else { 0o666 });
         if let Some(i) = self.lookup(key) {
             let entry = record(&self.directory, i);
             permissions = mode(entry);

@@ -1,4 +1,81 @@
-.section .text,"ax"
+// Code between native_trampoline_start and native_trampoline_end is the only
+// kernel code mapped while user code runs. Until enter_kernel has switched to
+// the kernel's page tables, it may use only native_trampoline and its stack.
+// Field offsets match TrapState in interrupts.rs.
+.set KERNEL_ROOT, 0
+.set USER_ROOT, 8
+.set KERNEL_STACK, 16
+.set ENTRY_STACK, 24
+.set MASTER_ROOT, 32
+.set CLEAR_BUFFERS, 40
+.set DATA_SELECTOR, 42
+
+.section .text.trampoline,"ax"
+.balign 4096
+.global native_trampoline_start
+native_trampoline_start:
+.macro save_registers
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rbp
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+.endm
+.macro restore_registers_except_rax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+.endm
+// Copy the five words the processor pushed from the entry stack at rax + 8.
+.macro copy_interrupt_frame
+    push qword ptr [rax + 40]
+    push qword ptr [rax + 32]
+    push qword ptr [rax + 24]
+    push qword ptr [rax + 16]
+    push qword ptr [rax + 8]
+.endm
+// On a trap from user mode, switch to the kernel's page tables and move the
+// frame to the thread's kernel stack. A trap from the kernel needs neither.
+// error_code is 1 when a vector and an error code precede the frame.
+.macro enter_kernel error_code
+    test byte ptr [rsp + 8 + 16 * \error_code], 3
+    jz 990f
+    push rax
+    mov rax, [rip + native_trampoline + KERNEL_ROOT]
+    mov cr3, rax
+    mov rax, rsp
+    mov rsp, [rip + native_trampoline + KERNEL_STACK]
+.if \error_code
+    push qword ptr [rax + 56]
+    push qword ptr [rax + 48]
+.endif
+    copy_interrupt_frame
+    mov rax, [rax]
+990:
+    clear_user_access
+    cld
+.endm
 .macro clear_user_access
     cmp byte ptr [rip + native_smap_enabled], 0
     je 991f
@@ -12,6 +89,17 @@ exception_\n:
     push \n
     jmp exception_common
 .endm
+// These can arrive at any instruction, even between a page-table switch and
+// iretq, so they use their own stack and never return.
+.macro exception_fatal n
+.global exception_\n
+exception_\n:
+.if \n != 8
+    push 0
+.endif
+    push \n
+    jmp fatal_common
+.endm
 .macro exception_error n
 .global exception_\n
 exception_\n:
@@ -20,13 +108,13 @@ exception_\n:
 .endm
 exception_no_error 0
 exception_no_error 1
-exception_no_error 2
+exception_fatal 2
 exception_no_error 3
 exception_no_error 4
 exception_no_error 5
 exception_no_error 6
 exception_no_error 7
-exception_error 8
+exception_fatal 8
 exception_no_error 9
 exception_error 10
 exception_error 11
@@ -39,7 +127,7 @@ exception_14:
 exception_no_error 15
 exception_no_error 16
 exception_error 17
-exception_no_error 18
+exception_fatal 18
 exception_no_error 19
 exception_no_error 20
 exception_error 21
@@ -55,51 +143,31 @@ exception_error 30
 exception_no_error 31
 
 exception_common:
-    clear_user_access
-    cld
-    push rax
-    push rbx
-    push rcx
-    push rdx
-    push rbp
-    push rsi
-    push rdi
-    push r8
-    push r9
-    push r10
-    push r11
-    push r12
-    push r13
-    push r14
-    push r15
+    enter_kernel 1
+    save_registers
     lea rdi, [rsp + 120]
     and rsp, -16
     call native_exception
     mov rsp, rax
     jmp restore_frame
+
+fatal_common:
+    save_registers
+    mov rax, [rip + native_trampoline + MASTER_ROOT]
+    mov cr3, rax
+    clear_user_access
+    cld
+    lea rdi, [rsp + 120]
+    and rsp, -16
+    call native_fault
 1:  cli
     hlt
     jmp 1b
 
 // A page fault may be recovered only by the early memory-protection probes.
 page_fault_common:
-    clear_user_access
-    cld
-    push rax
-    push rbx
-    push rcx
-    push rdx
-    push rbp
-    push rsi
-    push rdi
-    push r8
-    push r9
-    push r10
-    push r11
-    push r12
-    push r13
-    push r14
-    push r15
+    enter_kernel 1
+    save_registers
     lea rdi, [rsp + 120]
     call native_page_fault
     test rax, rax
@@ -107,24 +175,78 @@ page_fault_common:
     mov rsp, rax
     jmp restore_frame
 2:
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop r11
-    pop r10
-    pop r9
-    pop r8
-    pop rdi
-    pop rsi
-    pop rbp
-    pop rdx
-    pop rcx
-    pop rbx
+    restore_registers_except_rax
     pop rax
-    add rsp, 16
+    add rsp, 16 // discard the vector and error code
+    push rax
+    jmp return_from_trap
+
+.global native_irq0
+native_irq0:
+    enter_kernel 0
+    save_registers
+    mov rdi, rsp
+    call native_timer_interrupt
+    mov rsp, rax
+    jmp restore_frame
+
+// Both PS/2 IRQs use the same saved-register layout as the timer.
+.macro input_irq name, number
+.global \name
+\name:
+    enter_kernel 0
+    save_registers
+    mov rdi, rsp
+    mov esi, \number
+    call native_input_interrupt
+    mov rsp, rax
+    jmp restore_frame
+.endm
+input_irq native_irq1, 1
+input_irq native_irq12, 12
+
+// IRQ 7 and 15 stay masked, so these vectors only report spurious interrupts.
+.global native_irq7, native_irq15
+native_irq15:
+    push rax
+    mov al, 0x20
+    out 0x20, al // the primary controller did see its cascade line
+    pop rax
+native_irq7:
     iretq
 
+restore_frame:
+    restore_registers_except_rax
+// The stack holds rax and an interrupt frame. Leave the kernel's page tables
+// before returning to user mode.
+return_from_trap:
+    test byte ptr [rsp + 16], 3
+    jz 1f
+    mov rax, rsp
+    mov rsp, [rip + native_trampoline + ENTRY_STACK]
+    copy_interrupt_frame
+    push qword ptr [rax]
+    cmp byte ptr [rip + native_trampoline + CLEAR_BUFFERS], 0
+    je 2f
+    verw word ptr [rip + native_trampoline + DATA_SELECTOR]
+2:  mov rax, [rip + native_trampoline + USER_ROOT]
+    mov cr3, rax
+1:  pop rax
+    iretq
+
+.global native_int80
+native_int80:
+    enter_kernel 0
+    save_registers
+    mov rdi, rsp
+    call native_system_call
+    mov rsp, rax
+    jmp restore_frame
+.balign 4096
+.global native_trampoline_end
+native_trampoline_end:
+
+.section .text,"ax"
 .global probe_write, probe_read, probe_execute
 .global probe_write_resume, probe_read_resume, probe_execute_resume
 probe_write:
@@ -148,116 +270,6 @@ probe_execute:
 probe_execute_resume:
     mov eax, 1
     ret
-
-.global native_irq0
-native_irq0:
-    clear_user_access
-    cld
-    push rax
-    push rbx
-    push rcx
-    push rdx
-    push rbp
-    push rsi
-    push rdi
-    push r8
-    push r9
-    push r10
-    push r11
-    push r12
-    push r13
-    push r14
-    push r15
-    mov rdi, rsp
-    call native_timer_interrupt
-    mov rsp, rax
-    jmp restore_frame
-
-// Both PS/2 IRQs use the same saved-register layout as the timer.
-.macro input_irq name, number
-.global \name
-\name:
-    clear_user_access
-    cld
-    push rax
-    push rbx
-    push rcx
-    push rdx
-    push rbp
-    push rsi
-    push rdi
-    push r8
-    push r9
-    push r10
-    push r11
-    push r12
-    push r13
-    push r14
-    push r15
-    mov rdi, rsp
-    mov esi, \number
-    call native_input_interrupt
-    mov rsp, rax
-    jmp restore_frame
-.endm
-input_irq native_irq1, 1
-input_irq native_irq12, 12
-restore_frame:
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop r11
-    pop r10
-    pop r9
-    pop r8
-    pop rdi
-    pop rsi
-    pop rbp
-    pop rdx
-    pop rcx
-    pop rbx
-    pop rax
-    iretq
-
-.global native_int80
-native_int80:
-    clear_user_access
-    cld
-    push rax
-    push rbx
-    push rcx
-    push rdx
-    push rbp
-    push rsi
-    push rdi
-    push r8
-    push r9
-    push r10
-    push r11
-    push r12
-    push r13
-    push r14
-    push r15
-    mov rdi, rsp
-    call native_system_call
-    mov rsp, rax
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop r11
-    pop r10
-    pop r9
-    pop r8
-    pop rdi
-    pop rsi
-    pop rbp
-    pop rdx
-    pop rcx
-    pop rbx
-    pop rax
-    iretq
 
 .section .data.rel.ro,"aw"
 .global exception_vectors

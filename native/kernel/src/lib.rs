@@ -6,6 +6,7 @@ extern crate std;
 #[path = "../../abi.rs"]
 pub mod abi;
 pub mod acpi;
+pub mod console;
 pub mod elf;
 pub mod frames;
 pub mod firewall;

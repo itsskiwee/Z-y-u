@@ -43,16 +43,46 @@ def write_atomic(path, data):
         temporary.unlink(missing_ok=True)
 
 
+def protect(path):
+    """Limit a private key to its owner. Windows ignores POSIX modes."""
+    if os.name != "nt":
+        os.chmod(path, 0o600)
+        return
+    # Replace the DACL in one operation so an existing key is never temporarily
+    # exposed through an inherited ACL.
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$security = New-Object System.Security.AccessControl.FileSecurity
+$security.SetAccessRuleProtection($true, $false)
+foreach ($id in @($sid, 'S-1-5-18')) {
+    $identity = New-Object System.Security.Principal.SecurityIdentifier($id)
+    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', 'Allow')
+    $security.AddAccessRule($rule)
+}
+[System.IO.File]::SetAccessControl($env:ZI_PRIVATE_KEY_PATH, $security)
+"""
+    env = dict(os.environ, ZI_PRIVATE_KEY_PATH=str(Path(path).resolve()))
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                   env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
 def keygen(path):
     # Exclusive creation prevents silently replacing an existing signing key.
     key = openssl("genpkey", "-algorithm", "ED25519")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(key)
-        f.flush()
-        os.fsync(f.fileno())
+    try:
+        with os.fdopen(fd, "wb") as f:
+            # Restrict access while the file is still empty.
+            protect(path)
+            f.write(key)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def sign(payload, key, kind, version, manifest, public):
@@ -100,6 +130,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     generate = commands.add_parser("keygen")
     generate.add_argument("key", type=Path)
+    restrict = commands.add_parser("protect", help="limit an existing private key to its owner")
+    restrict.add_argument("key", type=Path)
     for name in ("sign", "verify"):
         p = commands.add_parser(name)
         p.add_argument("payload", type=Path)
@@ -115,6 +147,10 @@ def main():
     try:
         if a.command == "keygen":
             keygen(a.key)
+        elif a.command == "protect":
+            if not a.key.is_file():
+                raise ValueError("key does not exist")
+            protect(a.key)
         elif a.command == "sign":
             sign(a.payload, a.key, a.kind, a.version, a.manifest, a.public_key)
         else:

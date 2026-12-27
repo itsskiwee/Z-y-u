@@ -9,10 +9,9 @@ pub use crate::handshake::certificate_verify::CertificateVerifyRef;
 use aes_gcm::{AeadInPlace, Aes128Gcm, Aes256Gcm, KeyInit};
 use digest::core_api::BlockSizeUser;
 use digest::{Digest, FixedOutput, OutputSizeUser, Reset};
-use ecdsa::elliptic_curve::SecretKey;
 use generic_array::ArrayLength;
 use heapless::Vec;
-use p256::ecdsa::SigningKey;
+use p256::{SecretKey, ecdsa::SigningKey};
 use rand_core::CryptoRngCore;
 pub use sha2::{Sha256, Sha384};
 use typenum::{Sum, U10, U12, U16, U32};
@@ -154,7 +153,7 @@ pub trait CryptoProvider {
     /// crypto module such as an HSM/TPM/secure element).
     fn signer(
         &mut self,
-    ) -> Result<(impl signature::SignerMut<Self::Signature>, SignatureScheme), crate::TlsError>
+    ) -> Result<(impl signature::Signer<Self::Signature>, SignatureScheme), crate::TlsError>
     {
         Err::<(NoSign, _), crate::TlsError>(crate::TlsError::Unimplemented)
     }
@@ -185,7 +184,7 @@ impl<T: CryptoProvider> CryptoProvider for &mut T {
 
     fn signer(
         &mut self,
-    ) -> Result<(impl signature::SignerMut<Self::Signature>, SignatureScheme), crate::TlsError>
+    ) -> Result<(impl signature::Signer<Self::Signature>, SignatureScheme), crate::TlsError>
     {
         T::signer(self)
     }
@@ -247,7 +246,7 @@ impl<CipherSuite: TlsCipherSuite, RNG: CryptoRngCore> CryptoProvider
 
     fn signer(
         &mut self,
-    ) -> Result<(impl signature::SignerMut<Self::Signature>, SignatureScheme), crate::TlsError>
+    ) -> Result<(impl signature::Signer<Self::Signature>, SignatureScheme), crate::TlsError>
     {
         let key_der = self.priv_key.ok_or(TlsError::InvalidPrivateKey)?;
         let secret_key =

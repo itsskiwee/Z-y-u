@@ -103,9 +103,9 @@ scope and remaining work. Hardware drivers have been tested in QEMU.
 | User and administrator privilege separation | P0 | Missing | Kernel and user rings are separate. User accounts are absent. |
 | Process isolation | P0 | Partial | Per-task mappings share an active page table. |
 | Memory access protection | P0 | Partial | Page permissions and stack guards. |
-| Non-executable memory (NX) | P0 | Missing | Current paging mode lacks NX. |
+| Non-executable memory (NX) | P0 | Partial | Current paging mode lacks NX. A code segment limit keeps application data, heap and stack from executing. |
 | Secure random number generation | P0 | Partial | Hardware RDRAND is required and failures are reported. |
-| User authentication | P1 | Partial | Desktop lock uses salted PBKDF2. Boot login and accounts remain open. |
+| User authentication | P1 | Partial | Desktop lock uses salted PBKDF2 and is restored after a reboot or crash. Accounts remain open. |
 | Address space layout randomization (ASLR) | P1 | Missing |  |
 | Stack protection | P1 | Partial | Stack guard page. Compiler stack canaries remain open. |
 | Application sandboxing | P1 | Missing |  |

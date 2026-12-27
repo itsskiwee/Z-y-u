@@ -11,6 +11,11 @@ use zi_native_security::{
 
 pub const ENABLED: bool = cfg!(feature = "authenticated");
 const ACCOUNTS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/accounts.bin"));
+#[cfg(feature = "sealed-accounts")]
+static mut VAULT: [u8; zi_native_security::sealed_accounts::MAX_DATABASE] =
+    [0; zi_native_security::sealed_accounts::MAX_DATABASE];
+#[cfg(feature = "sealed-accounts")]
+static VAULT_LENGTH: AtomicU64 = AtomicU64::new(0);
 const IDLE_NS: u64 = 15 * 60 * 1_000_000_000;
 static mut IDENTITY: Option<Identity> = None;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -124,6 +129,39 @@ fn read_line(buffer: &mut [u8], password: bool) -> usize {
     }
 }
 
+#[cfg(not(feature = "sealed-accounts"))]
+fn account_database() -> &'static [u8] {
+    ACCOUNTS
+}
+
+#[cfg(feature = "sealed-accounts")]
+fn account_database() -> &'static [u8] {
+    // Authentication runs on the boot CPU with interrupts off. Publish the
+    // vault once, then keep it immutable for all subsequent login attempts.
+    while VAULT_LENGTH.load(Ordering::Acquire) == 0 {
+        unsafe { video::initialize(); }
+        video::login_screen(b"Account vault passphrase", b"", false);
+        super::serial(b"ZIYOU account vault passphrase: ");
+        let mut password = [0u8; 128];
+        let length = read_line(&mut password, true);
+        let result = unsafe {
+            zi_native_security::sealed_accounts::open(
+                ACCOUNTS, &password[..length], &mut *(&raw mut VAULT))
+        };
+        clear_secret(&mut password);
+        if let Some(size) = result {
+            VAULT_LENGTH.store(size as u64, Ordering::Release);
+            super::serial(b"Account vault unlocked\n");
+        } else {
+            super::serial(b"Account vault unlock failed\n");
+            video::login_screen(b"Vault unlock failed. Please wait.", b"", false);
+            let deadline = clock::now(0).saturating_add(2_000_000_000);
+            while clock::now(0) < deadline { core::hint::spin_loop(); }
+        }
+    }
+    unsafe { core::slice::from_raw_parts((&raw const VAULT).cast::<u8>(), VAULT_LENGTH.load(Ordering::Acquire) as usize) }
+}
+
 /// Authenticate a new session, or the same identity when unlocking.
 pub fn authenticate(unlock: bool) {
     if !ENABLED {
@@ -132,7 +170,7 @@ pub fn authenticate(unlock: bool) {
     if !clock::calibrated() {
         super::fatal(b"authenticated sessions require a calibrated clock");
     }
-    let Some(db) = Database::parse(ACCOUNTS) else {
+    let Some(db) = Database::parse(account_database()) else {
         super::fatal(b"invalid account database");
     };
     let required = if unlock {

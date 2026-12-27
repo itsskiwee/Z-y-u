@@ -42,6 +42,8 @@ class NativeUpdateTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.base = Path(cls.temp.name)
+        if os.name == "nt":
+            UPDATE["windows_acl"](cls.base, restrict=True)
         cls.private = cls.base / "signing.pem"
         ARTIFACT["keygen"](cls.private)
         cls.releases = {}
@@ -64,6 +66,26 @@ class NativeUpdateTests(unittest.TestCase):
 
     def install(self, version):
         return UPDATE["install"](self.store, self.key, *self.releases[version])
+
+    def test_rejects_store_writable_by_other_users(self):
+        if os.name == "nt":
+            subprocess.run(["icacls.exe", str(self.store), "/grant", "*S-1-1-0:(M)"],
+                           check=True, capture_output=True)
+        else:
+            self.store.chmod(0o777)
+        with self.assertRaisesRegex(ValueError, "Unsafe update store permissions"):
+            UPDATE["status"](self.store, self.key)
+
+    def test_rejects_unprotected_trust_anchor(self):
+        key = self.store.parent / "untrusted-public.bin"
+        key.write_bytes(self.key)
+        if os.name == "nt":
+            subprocess.run(["icacls.exe", str(key), "/grant", "*S-1-1-0:(M)"],
+                           check=True, capture_output=True)
+        else:
+            key.chmod(0o666)
+        with self.assertRaisesRegex(ValueError, "Unsafe update store permissions"):
+            UPDATE["trusted_key"](key)
 
     def test_confirm_rollback_and_downgrade_protection(self):
         self.assertEqual(self.install(1), 1)

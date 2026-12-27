@@ -37,6 +37,12 @@ pub mod call {
     pub const FILE_MODE: u32 = 32;
     pub const LOG_READ: u32 = 33;
     pub const STORAGE_USED: u32 = 34;
+    pub const LOCK_STATE: u32 = 35;
+    pub const LOCK_BEGIN: u32 = 36;
+    pub const LOCK_SET: u32 = 37;
+    pub const LOCK_SALT: u32 = 38;
+    pub const LOCK_VERIFY: u32 = 39;
+    pub const CREATE_MODE: u32 = 40;
 }
 
 /// A bounded kernel event, ordered newest first by LOG_READ.

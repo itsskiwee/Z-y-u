@@ -5,7 +5,7 @@ extern crate alloc;
 mod crypto;
 mod http;
 mod net;
-use zi_browser::{history::History, page};
+use zi_browser::{address, history::History, page};
 
 use alloc::string::{String, ToString};
 use aunivra_tiny_abi::{
@@ -22,6 +22,8 @@ static HEAP: LockedHeap = LockedHeap::empty();
 fn allocation_failed(_: core::alloc::Layout) -> ! {
     user::exit(102)
 }
+
+const VERIFIED: &[u8] = b"HTTPS verified";
 
 struct Browser {
     address: [u8; 512],
@@ -57,7 +59,19 @@ impl Browser {
     fn draw(&self) {
         let mut c = Canvas::new();
         c.bevel(8, 6, 352, 27, true);
-        let start = self.len.saturating_sub(42);
+        // While the user edits an address, show the text around the cursor. A
+        // loaded address always shows its host, and only that is verified.
+        let typed = &self.address[..self.len];
+        let loaded = !self.current.is_empty()
+            && typed == &self.current.as_bytes()[..self.current.len().min(self.address.len())];
+        let mut shown = [0; address::COLUMNS];
+        let shown = if loaded {
+            let n = address::visible(typed, &mut shown);
+            &shown[..n]
+        } else {
+            &typed[self.len.saturating_sub(address::COLUMNS)..]
+        };
+        let status = if !loaded && self.status.starts_with(VERIFIED) { b"Ready" } else { self.status };
         if self.selected {
             c.fill(12, 10, 344, 19, SELECT);
         }
@@ -65,10 +79,10 @@ impl Browser {
             14,
             11,
             if self.selected { WHITE } else { BLACK },
-            &self.address[start..self.len],
+            shown,
         );
         Self::button(&mut c, 366, 7, 84, b"Go", self.toolbar == Some(1), true);
-        c.text(10, 38, MUTED, self.status);
+        c.text(10, 38, MUTED, status);
         c.bevel(8, 59, 444, 241, true);
         for (row, line) in self
             .page
@@ -118,7 +132,7 @@ impl Browser {
                 self.address[..self.len].copy_from_slice(&self.current.as_bytes()[..self.len]);
                 self.page = page;
                 self.first = 0;
-                self.status = if truncated { b"HTTPS verified (partial)" } else { b"HTTPS verified" };
+                self.status = if truncated { b"HTTPS verified (partial)" } else { VERIFIED };
             }
             Err(message) => {
                 self.status = message;

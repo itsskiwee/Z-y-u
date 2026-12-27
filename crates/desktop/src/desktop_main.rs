@@ -2,6 +2,7 @@ fn main(_: Args) -> u8 {
     let Ok(buffers) = (unsafe { user::pages(render::BUFFER_SIZE.div_ceil(4096)) }) else { return 1; };
     let d = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
     d.buffers = buffers;
+    d.lock.arm();
     d.load_layout();
     d.preferences();
     palette(d.prefs);

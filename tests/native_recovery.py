@@ -27,7 +27,7 @@ def main():
         make_esp = runpy.run_path(str(ROOT / "scripts/pack-uefi.py"))["esp_image"]
         payload = b"recovery test payload"
         (folder / "data.img").write_bytes(make_esp(payload))
-        subprocess.run(["pwsh", "-NoProfile", "-File", str(ROOT / "scripts/build-native.ps1"),
+        subprocess.run([shutil.which("pwsh") or "powershell", "-NoProfile", "-File", str(ROOT / "scripts/build-native.ps1"),
                         "-Recovery", "-AccountsFile", str(accounts)], cwd=ROOT, check=True)
         for name, src in (("code.fd", firmware / "edk2-x86_64-code.fd"),
                           ("vars.fd", firmware / "edk2-i386-vars.fd"),

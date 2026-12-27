@@ -20,7 +20,8 @@ def check_pe(data):
 
 def main():
     env = os.environ.copy()
-    env.pop("RUSTFLAGS", None)
+    # The native loader refuses to build with another Dalek backend.
+    env["RUSTFLAGS"] = '--cfg curve25519_dalek_backend="serial"'
     env["ZI_BOOT_IMAGE"] = str(ROOT / "build/ziy-boot.img")
     env["ZI_NATIVE_KERNEL"] = str(
         ROOT / "target/native-kernel/x86_64-unknown-none/release/zi-native-kernel"

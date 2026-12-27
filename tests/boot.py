@@ -265,6 +265,10 @@ def main():
                     (shots/name).write_bytes(result)
                 return result
             def expect_text(x, y, text, name, timeout=12):
+                # The browser is loaded sector by sector over ATA PIO. Allow
+                # for slower emulators and concurrent host compilation.
+                if text == "Browser":
+                    timeout = max(timeout, 90)
                 deadline = time.monotonic()+timeout
                 while time.monotonic() < deadline:
                     shot = qmp.screen(temp/"screen.ppm")

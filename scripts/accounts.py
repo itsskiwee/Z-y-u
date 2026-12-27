@@ -7,13 +7,64 @@ import getpass
 import hashlib
 import os
 from pathlib import Path
+import runpy
 import secrets
 import struct
+import subprocess
 import tempfile
 
 MAGIC = b"ZIYACCT1"
 ROUNDS = 600_000
 RECORD = struct.Struct("<IIII32s16s32s")
+SEALED_MAGIC = b"ZIYSEAL1"
+
+
+def protect(path):
+    if os.name == "nt":
+        signer = runpy.run_path(str(Path(__file__).with_name("sign-artifact.py")))
+        signer["protect"](path)
+    else:
+        os.chmod(path, 0o600)
+
+
+def validate_sealed(blob):
+    size = len(blob) - 64 - 12
+    if (not blob.startswith(SEALED_MAGIC) or size < RECORD.size
+            or size > 32 * RECORD.size or size % RECORD.size
+            or not any(blob[8:24]) or not any(blob[24:48])):
+        raise ValueError("invalid sealed account vault")
+
+
+def check_sealed(path):
+    validate_sealed(path.read_bytes())
+
+
+def seal_database(path, output):
+    load(path)
+    if output.exists():
+        raise FileExistsError(output)
+    password = getpass.getpass("Vault passphrase: ").encode()
+    if (not 12 <= len(password) <= 128 or any(c < 32 or c > 126 for c in password)
+            or password != getpass.getpass("Confirm vault passphrase: ").encode()):
+        raise ValueError("vault passphrase must be 12 to 128 printable ASCII bytes and match confirmation")
+    request = (struct.pack("<H", len(password)) + password + secrets.token_bytes(16)
+               + secrets.token_bytes(24) + path.read_bytes())
+    root = Path(__file__).resolve().parent.parent
+    result = subprocess.run(["cargo", "run", "--manifest-path", str(root / "native/security/Cargo.toml"),
+                             "--release", "--locked", "--features", "sealed-accounts", "--bin", "seal-accounts"],
+                            input=request, stdout=subprocess.PIPE, check=True)
+    validate_sealed(result.stdout)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            protect(output)
+            f.write(result.stdout)
+            f.flush()
+            os.fsync(f.fileno())
+    except BaseException:
+        output.unlink(missing_ok=True)
+        raise
 
 
 def valid_name(name):
@@ -45,18 +96,21 @@ def load(path):
 def save(path, records, create=False):
     data = MAGIC + struct.pack("<I", len(records)) + b"".join(RECORD.pack(*r) for r in records)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        temp = Path(f.name)
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
+    temp = None
     try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            temp = Path(f.name)
+            protect(temp)
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
         if create:
             os.link(temp, path)  # atomic creation without replacing an existing database
         else:
             os.replace(temp, path)
     finally:
-        temp.unlink(missing_ok=True)
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def password_hash():
@@ -82,8 +136,16 @@ def main():
     for cmd in ("reset", "remove"):
         sub.add_parser(cmd).add_argument("name")
     sub.add_parser("list")
+    sub.add_parser("check-sealed")
+    sub.add_parser("seal").add_argument("output", type=Path)
     a = parser.parse_args()
     try:
+        if a.command == "check-sealed":
+            check_sealed(a.database)
+            return
+        if a.command == "seal":
+            seal_database(a.database, a.output)
+            return
         if a.command == "init":
             salt, digest = password_hash()
             save(a.database, [(0, 0, 1, ROUNDS, b"root", salt, digest)], create=True)
@@ -114,7 +176,7 @@ def main():
                 raise ValueError("cannot remove root")
             del records[index]
         save(a.database, records)
-    except (OSError, ValueError, UnicodeError, struct.error) as exc:
+    except (OSError, ValueError, UnicodeError, struct.error, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"account operation failed: {exc}\n")
 
 

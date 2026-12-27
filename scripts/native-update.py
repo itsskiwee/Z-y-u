@@ -20,6 +20,55 @@ MAX_IMAGE = 1024 * 1024 * 1024
 MAX_VERSION = (1 << 64) - 1
 
 
+def windows_acl(path, restrict=False):
+    """Protect new stores and reject ACLs that grant access to other users."""
+    env = dict(os.environ, ZI_UPDATE_ACL_PATH=str(path.resolve()))
+    script = r"""
+$ErrorActionPreference = 'Stop'
+$path = $env:ZI_UPDATE_ACL_PATH
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+if ($env:ZI_UPDATE_ACL_RESTRICT -eq '1') {
+    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security.SetAccessRuleProtection($true, $false)
+    foreach ($id in @($sid, 'S-1-5-18')) {
+        $identity = New-Object System.Security.Principal.SecurityIdentifier($id)
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+            $identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+        $security.AddAccessRule($rule)
+    }
+    [System.IO.Directory]::SetAccessControl($path, $security)
+}
+$acl = if ([System.IO.Directory]::Exists($path)) {
+    [System.IO.Directory]::GetAccessControl($path)
+} else { [System.IO.File]::GetAccessControl($path) }
+$descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(), 0)
+if ($null -eq $descriptor.DiscretionaryAcl -or $descriptor.DiscretionaryAcl.Count -eq 0) {
+    throw 'Missing access control list'
+}
+$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+if ($owner -ne $sid -and $owner -ne 'S-1-5-18') { throw 'Unexpected owner' }
+foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+    if ($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -ne $sid -and
+        $rule.IdentityReference.Value -ne 'S-1-5-18') { throw 'Unexpected access entry' }
+}
+"""
+    env["ZI_UPDATE_ACL_RESTRICT"] = "1" if restrict else "0"
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                            env=env, capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError(f"Unsafe update store permissions for {path}. Use a private directory. {result.stderr.strip()}")
+
+
+def private_path(path, directory=False):
+    regular(path, directory)
+    if os.name == "nt":
+        windows_acl(path)
+    else:
+        info = path.stat()
+        if info.st_uid != os.getuid() or info.st_mode & (0o077 if directory else 0o022):
+            raise ValueError(f"Unsafe update store permissions: {path}")
+
+
 def regular(path, directory=False):
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
@@ -59,10 +108,10 @@ def write_state(root, state):
 
 @contextmanager
 def locked(root):
-    regular(root, directory=True)
+    private_path(root, directory=True)
     lock = root / ".lock"
     if lock.exists() or lock.is_symlink():
-        regular(lock)
+        private_path(lock)
     with lock.open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
@@ -85,6 +134,9 @@ def locked(root):
 
 
 def trusted_key(path):
+    # Protect the trust anchor and its containing directory against replacement.
+    private_path(path.parent, directory=True)
+    private_path(path)
     with path.open("rb") as source:
         key = source.read(33)
     if len(key) != 32:
@@ -101,8 +153,9 @@ def valid_version(version):
 
 
 def read_state(root, key):
-    regular(root / "state.json")
-    regular(root / "releases", directory=True)
+    private_path(root, directory=True)
+    private_path(root / "state.json")
+    private_path(root / "releases", directory=True)
     with (root / "state.json").open("rb") as source:
         raw = source.read(2049)
     if len(raw) > 2048:
@@ -129,7 +182,11 @@ def read_state(root, key):
 def initialize(root, key):
     # Require a new directory to avoid taking over an existing installation.
     root.mkdir(mode=0o700, exist_ok=False)
+    if os.name == "nt":
+        windows_acl(root, restrict=True)
     (root / "releases").mkdir(mode=0o700)
+    if os.name == "nt":
+        windows_acl(root / "releases", restrict=True)
     write_state(root, {"format": 1, "key": fingerprint(key), "active": None,
                        "previous": None, "highest": 0, "pending": False})
     sync_directory(root.parent)
@@ -179,6 +236,8 @@ def verify(image, manifest, key, minimum=1):
 def release(root, version, key):
     image = root / "releases" / f"{version}.iso"
     manifest = root / "releases" / f"{version}.manifest"
+    private_path(image)
+    private_path(manifest)
     if verify(image, manifest, key, version) != version:
         raise ValueError("Release version does not match its slot")
     return image
@@ -208,6 +267,8 @@ def install(root, key, image, manifest):
             record = source.read(121)
         with tempfile.TemporaryDirectory(dir=root) as temp:
             stage = Path(temp)
+            if os.name == "nt":
+                windows_acl(stage, restrict=True)
             staged_image, staged_manifest = stage / "image", stage / "manifest"
             write_file(staged_manifest, record)
             copy_image(image, staged_image)

@@ -303,10 +303,12 @@ impl Shell {
                         Some(user::file_mode(&src_path[..a]).map_err(|_| b"Cannot inspect source".as_slice())?)
                     } else { None };
                     let n = user::read(&src_path[..a], &mut out.bytes).map_err(|_| b"Cannot read source".as_slice())?;
-                    user::save(&dst_path[..b], &out.bytes[..n]).map_err(|_| b"Cannot write destination".as_slice())?;
                     if cmd == b"mv" {
-                        user::chmod(&dst_path[..b], mode.unwrap()).map_err(|_| b"Copied, but cannot preserve permissions".as_slice())?;
+                        user::create_file(&dst_path[..b], &out.bytes[..n], mode.unwrap())
+                            .map_err(|_| b"Cannot create destination".as_slice())?;
                         user::remove(&src_path[..a]).map_err(|_| b"Copied, but cannot remove source".as_slice())?;
+                    } else {
+                        user::save(&dst_path[..b], &out.bytes[..n]).map_err(|_| b"Cannot write destination".as_slice())?;
                     }
                 }
                 b"rm" => {

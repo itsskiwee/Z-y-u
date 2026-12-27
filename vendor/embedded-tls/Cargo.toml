@@ -115,10 +115,6 @@ version = "0.10.3"
 features = ["core-api"]
 default-features = false
 
-[dependencies.ecdsa]
-version = "0.16.9"
-default-features = false
-
 [dependencies.ed25519-dalek]
 version = "2.2"
 optional = true
@@ -153,11 +149,11 @@ version = "0.4"
 optional = true
 
 [dependencies.p256]
-version = "0.13"
+version = "0.14"
 features = [
     "ecdh",
     "ecdsa",
-    "sha256",
+    "pkcs8",
 ]
 default-features = false
 
@@ -178,6 +174,12 @@ default-features = false
 version = "0.6.3"
 default-features = false
 
+# The random number traits used by p256 0.14.
+[dependencies.rand_core_010]
+version = "0.10"
+default-features = false
+package = "rand_core"
+
 [dependencies.rsa]
 version = "0.9.9"
 features = ["sha2"]
@@ -189,7 +191,7 @@ version = "0.10.2"
 default-features = false
 
 [dependencies.signature]
-version = "2.2"
+version = "3"
 default-features = false
 
 [dependencies.typenum]

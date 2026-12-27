@@ -19,6 +19,18 @@ fn count(value: i32) -> Result<usize> {
     }
 }
 
+pub fn lock_state() -> Result<usize> { count(invoke(call::LOCK_STATE, 0, 0, 0, 0)) }
+pub fn lock_begin() -> Result<usize> { count(invoke(call::LOCK_BEGIN, 0, 0, 0, 0)) }
+pub fn lock_set(credential: &[u8; 49]) -> Result<usize> {
+    count(invoke(call::LOCK_SET, credential.as_ptr() as usize, credential.len(), 0, 0))
+}
+pub fn lock_salt(salt: &mut [u8; 16]) -> Result<usize> {
+    count(invoke(call::LOCK_SALT, salt.as_mut_ptr() as usize, salt.len(), 0, 0))
+}
+pub fn lock_verify(credential: &[u8; 49]) -> Result<usize> {
+    count(invoke(call::LOCK_VERIFY, credential.as_ptr() as usize, credential.len(), 0, 0))
+}
+
 pub fn exit(status: u8) -> ! {
     invoke(call::EXIT, status as usize, 0, 0, 0);
     unsafe { asm!("ud2", options(noreturn)) }
@@ -65,6 +77,18 @@ pub fn list(directory: &[u8], output: &mut [u8]) -> Result<usize> {
 
 pub fn save(name: &[u8], bytes: &[u8]) -> Result<usize> {
     file(call::SAVE, name, bytes.as_ptr() as usize, bytes.len())
+}
+
+/// Create a new file with its final mode in the same filesystem transaction.
+pub fn create_file(name: &[u8], bytes: &[u8], mode: u16) -> Result<usize> {
+    if bytes.len() > 4096 || mode > 0o777 { return Err(crate::error::INVALID); }
+    file(call::CREATE_MODE, name, bytes.as_ptr() as usize, bytes.len() | (usize::from(mode) << 13))
+}
+
+/// Create a new empty directory with its final mode.
+pub fn create_directory(name: &[u8], mode: u16) -> Result<usize> {
+    if mode > 0o777 { return Err(crate::error::INVALID); }
+    file(call::CREATE_MODE, name, 0, (1 << 22) | (usize::from(mode) << 13))
 }
 
 pub fn remove(name: &[u8]) -> Result<usize> {

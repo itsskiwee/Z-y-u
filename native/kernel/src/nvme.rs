@@ -45,6 +45,8 @@ struct Queue {
     head: u16,
     phase: bool,
     id: u16,
+    command: u16,
+    failed: bool,
 }
 impl Queue {
     fn new(sq: u64, cq: u64, id: u16) -> Self {
@@ -55,9 +57,18 @@ impl Queue {
             head: 0,
             phase: true,
             id,
+            command: 0,
+            failed: false,
         }
     }
-    fn submit(&mut self, base: usize, stride: usize, command: [u32; 16]) -> Result<(), Error> {
+    /// Run one command. The device may still complete a command that timed out,
+    /// and may still write its data buffer, so the queue then refuses all work.
+    fn submit(&mut self, base: usize, stride: usize, mut command: [u32; 16]) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::Timeout);
+        }
+        self.command = self.command.wrapping_add(1);
+        command[0] = command[0] & 0xffff | u32::from(self.command) << 16;
         let entry = (self.sq + u64::from(self.tail) * 64) as *mut u32;
         unsafe {
             for (i, value) in command.into_iter().enumerate() {
@@ -87,14 +98,15 @@ impl Queue {
                     0x1000 + (usize::from(self.id) * 2 + 1) * stride,
                     u32::from(self.head),
                 );
-                return if status >> 1 == 0 && cid == 0 {
-                    Ok(())
-                } else {
-                    Err(Error::Device)
-                };
+                if cid != self.command {
+                    self.failed = true; // the queue is out of step
+                    return Err(Error::Device);
+                }
+                return if status >> 1 == 0 { Ok(()) } else { Err(Error::Device) };
             }
             core::hint::spin_loop();
         }
+        self.failed = true;
         Err(Error::Timeout)
     }
 }

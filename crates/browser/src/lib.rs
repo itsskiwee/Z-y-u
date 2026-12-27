@@ -1,5 +1,6 @@
 #![no_std]
 
+pub mod address;
 pub mod page;
 pub mod body;
 pub mod history;

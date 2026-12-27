@@ -428,6 +428,7 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
                 Ok(1)
             } else { Ok(0) }
         }
+        // The scheduler has already checked that the caller is the shell.
         call::READ_SECTOR => {
             let out = space.output(ptr, 512)?;
             let sector: &mut [u8; 512] = out.try_into().map_err(|_| POINTER)?;
@@ -443,7 +444,7 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
         #[cfg(feature = "ethernet")]
         call::NET_INIT | call::NET_TX | call::NET_RX | call::RANDOM | call::EPOCH =>
             crate::ethernet::syscall(f.eax, a, b, space),
-        call::READ | call::LIST | call::SAVE | call::REMOVE | call::MKDIR | call::CHMOD | call::FILE_MODE => {
+        call::READ | call::LIST | call::SAVE | call::REMOVE | call::MKDIR | call::CHMOD | call::FILE_MODE | call::CREATE_MODE => {
             // Copy the name first. The output buffer may overlap its address.
             if b > MAX_PATH {
                 return Err(INVALID);
@@ -451,6 +452,7 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
             let mut path = [0; MAX_PATH];
             path[..b].copy_from_slice(space.input(a, b)?);
             let path = &path[..b];
+            if protected_lock_path(path) { return Err(PERMISSION); }
             match f.eax {
                 call::READ => {
                     let file = fs.open(path)?;
@@ -483,6 +485,14 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
                     fs.mkdir(path)?;
                     Ok(0)
                 }
+                call::CREATE_MODE => {
+                    let size = len & 0x1fff;
+                    let mode = ((len >> 13) & 0o777) as u16;
+                    let directory = len & (1 << 22) != 0;
+                    if len >> 23 != 0 || size > 4096 || (directory && size != 0) { return Err(INVALID); }
+                    fs.create(path, space.input(ptr, size)?, directory, mode)?;
+                    Ok(size)
+                }
                 call::CHMOD => {
                     if ptr > 0o777 { return Err(INVALID); }
                     fs.chmod(path, ptr as u16)?;
@@ -496,6 +506,94 @@ fn syscall(f: &Frame, space: &mut Space, c: &mut Console, fs: &mut Storage) -> R
             }
         }
         _ => Err(UNKNOWN),
+    }
+}
+
+// The desktop verifier is accessible only through the kernel lock operations.
+fn protected_lock_path(path: &[u8]) -> bool {
+    cfg!(feature = "init") && path.eq_ignore_ascii_case(b"data/zi-lock")
+}
+
+const LOCK_BYTES: usize = 49;
+const LOCK_PATH: &[u8] = b"data/zi-lock";
+
+struct DesktopLock {
+    credential: [u8; LOCK_BYTES],
+    configured: bool,
+    locked: bool,
+    unavailable: bool,
+    failures: u32,
+    retry_at: u32,
+}
+
+impl DesktopLock {
+    fn load(fs: &mut Storage) -> Self {
+        let mut lock = Self { credential: [0; LOCK_BYTES], configured: false, locked: true,
+            unavailable: true, failures: 0, retry_at: 0 };
+        match fs.open(LOCK_PATH) {
+            Err(MISSING) => { lock.locked = false; lock.unavailable = false; }
+            Ok(file) if file.size == LOCK_BYTES => {
+                if fs.read(file, 0, &mut lock.credential).is_ok() && lock.credential[0] == 1 {
+                    lock.configured = true;
+                    lock.unavailable = false;
+                }
+            }
+            _ => {}
+        }
+        lock
+    }
+
+    fn state(&self) -> usize {
+        if self.unavailable { 3 } else if self.locked { 1 } else if self.configured { 2 } else { 0 }
+    }
+
+    fn call(&mut self, number: u32, f: &Frame, space: &mut Space, fs: &mut Storage) -> Result<usize> {
+        match number {
+            call::LOCK_STATE => {
+                if self.unavailable { *self = Self::load(fs); }
+                Ok(self.state())
+            }
+            call::LOCK_BEGIN => {
+                if self.unavailable { *self = Self::load(fs); }
+                if self.configured { self.locked = true; }
+                Ok(self.state())
+            }
+            call::LOCK_SET if !self.configured && !self.unavailable && !self.locked => {
+                if f.edx as usize != LOCK_BYTES { return Err(INVALID); }
+                let mut candidate = [0; LOCK_BYTES];
+                candidate.copy_from_slice(space.input(f.ecx as usize, LOCK_BYTES)?);
+                if candidate[0] != 1 || candidate[1..17].iter().all(|&b| b == 0) { return Err(INVALID); }
+                fs.change(LOCK_PATH, Some(&candidate))?;
+                self.credential = candidate;
+                self.configured = true;
+                self.locked = true;
+                Ok(1)
+            }
+            call::LOCK_SALT if self.configured && self.locked && !self.unavailable => {
+                if f.edx != 16 { return Err(INVALID); }
+                space.output(f.ecx as usize, 16)?.copy_from_slice(&self.credential[1..17]);
+                Ok(16)
+            }
+            call::LOCK_VERIFY if self.configured && self.locked && !self.unavailable => {
+                if f.edx as usize != LOCK_BYTES { return Err(INVALID); }
+                let now = timer::ticks();
+                if (now.wrapping_sub(self.retry_at) as i32) < 0 { return Err(TIMEOUT); }
+                let candidate = space.input(f.ecx as usize, LOCK_BYTES)?;
+                let mut difference = 0u8;
+                for (a, b) in candidate.iter().zip(self.credential.iter()) { difference |= a ^ b; }
+                if core::hint::black_box(difference) != 0 {
+                    self.failures = self.failures.saturating_add(1);
+                    let seconds = 1u32 << self.failures.min(6);
+                    self.retry_at = now.wrapping_add(seconds * timer::TICKS_PER_SECOND);
+                    return Err(PERMISSION);
+                }
+                self.locked = false;
+                self.failures = 0;
+                self.retry_at = now;
+                Ok(0)
+            }
+            _ => Err(PERMISSION),
+        }
     }
 }
 
@@ -548,6 +646,14 @@ struct Task {
     state: State,
     key: Option<u8>,
     name: [u8; 16],
+    authority: bool,
+    data_access: bool,
+}
+
+/// Whether a task is the shell from the read-only boot volume. Programs on the
+/// writable volume keep their `data/` prefix, so they cannot take this name.
+fn is_shell(name: &[u8; 16]) -> bool {
+    name.eq_ignore_ascii_case(b"shell\0\0\0\0\0\0\0\0\0\0\0")
 }
 
 // The privilege transition must land in a supervisor-mapped page even
@@ -561,10 +667,15 @@ fn resume(task: &mut Task) -> u32 {
 }
 
 #[inline(never)]
-fn launch(slot: &mut Option<Task>, fs: &mut Storage, args: &[u8]) -> Result<()> {
+fn launch(slot: &mut Option<Task>, fs: &mut Storage, args: &[u8], authority: bool, data_access: bool) -> Result<()> {
     let (program, tail) = crate::split(args);
+    if protected_lock_path(program) { return Err(PERMISSION); }
+    if cfg!(feature = "init") && !data_access && program.starts_with(b"data/") {
+        return Err(PERMISSION);
+    }
     let legacy = program.ends_with(b".bin");
-    if legacy && !tail.is_empty() || !legacy && !program.ends_with(b".elf") {
+    // Flat binaries run from one writable, executable page. Init images reject them.
+    if legacy && (cfg!(feature = "init") || !tail.is_empty()) || !legacy && !program.ends_with(b".elf") {
         return Err(INVALID);
     }
     let file = fs.open_exec(program)?;
@@ -579,6 +690,9 @@ fn launch(slot: &mut Option<Task>, fs: &mut Storage, args: &[u8]) -> Result<()> 
         state: State::Ready,
         key: None,
         name,
+        authority,
+        // Writable-volume programs cannot regain desktop data access by exec.
+        data_access: data_access && !program.starts_with(b"data/"),
     });
     crate::event_log::record(aunivra_tiny_abi::LOG_START, 0, name);
     Ok(())
@@ -592,7 +706,9 @@ fn control(parent: &mut Task, children: &mut [Option<Task>], fs: &mut Storage) -
         let i = children.iter().position(Option::is_none).ok_or(FULL)?;
         let mut line = [0; crate::LINE_CAPACITY];
         let len = replacement(f, &parent.space, fs, &mut line)?;
-        launch(&mut children[i], fs, &line[..len])?;
+        let (program, _) = crate::split(&line[..len]);
+        let authority = parent.authority && program.eq_ignore_ascii_case(b"shell.elf");
+        launch(&mut children[i], fs, &line[..len], authority, parent.data_access)?;
         return Ok(i + 1);
     }
     if f.ecx == 0 {
@@ -653,7 +769,7 @@ impl Tasks {
     }
 }
 
-fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> {
+fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage, lock: &mut DesktopLock) -> Result<()> {
     let mut sampled = timer::ticks();
     let mut idle_ticks = 0u32;
     let mut next = 0;
@@ -690,6 +806,7 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
         for _ in 0..round {
             let i = next;
             next = (next + 1) % round;
+            if cfg!(feature = "init") && lock.locked && i != 0 { continue; }
             let Some(task) = &mut jobs[i] else { continue };
             match task.state {
                 State::Writing(_) => continue,
@@ -783,11 +900,18 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
                     break;
                 }
                 call::EXEC => {
+                    if cfg!(feature = "init") && lock.locked {
+                        f.eax = PERMISSION as u32;
+                        continue;
+                    }
                     let mut line = [0; crate::LINE_CAPACITY];
                     match replacement(f, &task.space, fs, &mut line) {
                         Ok(n) => {
+                            let (program, _) = crate::split(&line[..n]);
+                            let authority = task.authority && program.eq_ignore_ascii_case(b"shell.elf");
+                            let data_access = task.data_access;
                             jobs[i] = None;
-                            let result = launch(&mut jobs[i], fs, &line[..n]);
+                            let result = launch(&mut jobs[i], fs, &line[..n], authority, data_access);
                             if i == 0 {
                                 result?;
                             }
@@ -805,8 +929,19 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
                     }
                 }
                 call::IDLE_TICKS => Ok(idle_ticks as usize),
-                call::POWER if task.name.starts_with(b"shell") => power(f.ecx),
+                call::LOCK_STATE | call::LOCK_BEGIN | call::LOCK_SET | call::LOCK_SALT | call::LOCK_VERIFY
+                    if cfg!(feature = "init") && i == 0 && task.data_access && task.name.eq_ignore_ascii_case(b"desktop\0\0\0\0\0\0\0\0\0") =>
+                    lock.call(f.eax, f, &mut task.space, fs),
+                call::LOCK_STATE | call::LOCK_BEGIN | call::LOCK_SET | call::LOCK_SALT | call::LOCK_VERIFY => Err(PERMISSION),
+                call::CHMOD if !task.authority || !is_shell(&task.name) => Err(PERMISSION),
+                call::READ | call::LIST | call::SAVE | call::REMOVE | call::MKDIR | call::FILE_MODE | call::CREATE_MODE
+                | call::LOG_READ | call::PCI_INFO | call::STORAGE_USED | call::NET_INIT | call::NET_TX | call::NET_RX
+                    if cfg!(feature = "init") && !task.data_access => Err(PERMISSION),
+                call::POWER if task.authority && is_shell(&task.name) => power(f.ecx),
                 call::POWER => Err(INVALID),
+                // Raw sectors bypass file modes. Only the read-only volume's
+                // shell needs them, to browse the FAT32 boot partition.
+                call::READ_SECTOR if !task.authority || !is_shell(&task.name) => Err(PERMISSION),
                 call::KEY => {
                     let key = if i == 0 {
                         if c.key_count == 0 && c.interrupted() {
@@ -841,6 +976,10 @@ fn schedule(table: &mut Tasks, c: &mut Console, fs: &mut Storage) -> Result<()> 
                     }
                 }
                 call::SPAWN..=call::CLOSE if i == 0 => {
+                    if cfg!(feature = "init") && lock.locked {
+                        f.eax = PERMISSION as u32;
+                        continue;
+                    }
                     let spawning = f.eax == call::SPAWN;
                     let (root, children) = jobs.split_first_mut().unwrap();
                     let result = control(root.as_mut().unwrap(), children, fs);
@@ -884,8 +1023,12 @@ pub fn run(c: &mut Console, fs: &mut Storage, args: &[u8]) -> Result<()> {
     }
     .map(PAGE, 3);
     Region { base: 0xc000, pages: 4 }.map(0xc000, 3);
-    let result =
-        launch(&mut table.prefix(1)[0], fs, args).and_then(|_| schedule(&mut table, c, fs));
+    let mut lock = DesktopLock::load(fs);
+    let (program, _) = crate::split(args);
+    let authority = program.eq_ignore_ascii_case(b"shell.elf")
+        || cfg!(feature = "init") && program.eq_ignore_ascii_case(b"desktop.elf");
+    let result = launch(&mut table.prefix(1)[0], fs, args, authority, true)
+        .and_then(|_| schedule(&mut table, c, fs, &mut lock));
     for job in table.prefix(table.initialized) {
         *job = None;
     }

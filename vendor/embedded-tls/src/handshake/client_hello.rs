@@ -2,9 +2,9 @@ use core::marker::PhantomData;
 
 use digest::{Digest, OutputSizeUser};
 use heapless::Vec;
-use p256::EncodedPoint;
 use p256::ecdh::EphemeralSecret;
-use p256::elliptic_curve::rand_core::RngCore;
+use p256::elliptic_curve::{Generate, sec1::ToSec1Point};
+use rand_core::{CryptoRngCore, RngCore};
 use typenum::Unsigned;
 
 use crate::TlsError;
@@ -23,6 +23,25 @@ use crate::extensions::messages::ClientHelloExtension;
 use crate::handshake::{LEGACY_VERSION, Random};
 use crate::key_schedule::{HashOutputSize, WriteKeySchedule};
 use crate::{CryptoProvider, buffer::CryptoBuffer};
+
+/// Present the provider's generator through the traits that p256 expects.
+struct SecretRng<'a, R>(&'a mut R);
+
+impl<R: CryptoRngCore> rand_core_010::TryRng for SecretRng<'_, R> {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        Ok(self.0.next_u32())
+    }
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        Ok(self.0.next_u64())
+    }
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
+        self.0.fill_bytes(dest);
+        Ok(())
+    }
+}
+impl<R: CryptoRngCore> rand_core_010::TryCryptoRng for SecretRng<'_, R> {}
 
 pub struct ClientHello<'config, CipherSuite>
 where
@@ -49,13 +68,13 @@ where
             config,
             random,
             cipher_suite: PhantomData,
-            secret: EphemeralSecret::random(&mut provider.rng()),
+            secret: EphemeralSecret::generate_from_rng(&mut SecretRng(&mut provider.rng())),
         }
     }
 
     pub(crate) fn encode(&self, buf: &mut CryptoBuffer<'_>) -> Result<(), TlsError> {
-        let public_key = EncodedPoint::from(&self.secret.public_key());
-        let public_key = public_key.as_ref();
+        let public_key = self.secret.public_key().to_sec1_point(false);
+        let public_key = public_key.as_bytes();
 
         buf.push_u16(LEGACY_VERSION)
             .map_err(|_| TlsError::EncodeError)?;

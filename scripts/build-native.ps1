@@ -21,13 +21,15 @@ param(
     [switch]$CrashTest,
     [string]$SigningKey,
     [string]$AccountsFile,
+    [string]$SealedAccountsFile,
     [string]$NetworkPolicy,
     [string]$SyscallPolicy,
     [string]$SecureBootCertificate,
     [string]$SecureBootKey,
     [UInt64]$ReleaseVersion = 1,
     [UInt64]$MinimumVersion = 1,
-    [switch]$Production
+    [switch]$Production,
+    [switch]$PublicPreview
 )
 $ErrorActionPreference = 'Stop'
 $selectionCount = [int][bool]$AppElf + [int]$Desktop.IsPresent + [int]$Recovery.IsPresent + [int]$Example.IsPresent + [int]$ExampleFault.IsPresent + [int]$RegionFaultTest.IsPresent + [int]$MemoryExhaustionTest.IsPresent + [int]$StorageExample.IsPresent + [int]$CryptoExample.IsPresent + [int]$SyscallFuzz.IsPresent + [int]$SyscallPolicyTest.IsPresent + [int]$InferenceExample.IsPresent + [int]$TransformerExample.IsPresent + [int]$RealModelExample.IsPresent + [int]$NetworkExample.IsPresent
@@ -50,26 +52,34 @@ $oldNetworkPolicy = $env:ZI_NETWORK_POLICY
 $oldSyscallPolicy = $env:ZI_SYSCALL_POLICY
 Push-Location -LiteralPath $root
 try {
+    if ($PublicPreview -and (-not $Desktop -or -not $SigningKey -or $Production -or
+        $AccountsFile -or $SealedAccountsFile -or $NetworkPolicy -or $SyscallPolicy -or $LowMemory -or $UsbUhci -or
+        $CrashTest -or $CanaryTest -or $StackProtection)) {
+        throw 'Public preview requires only -Desktop and an explicit -SigningKey'
+    }
     if ($ReleaseVersion -lt 1 -or $MinimumVersion -lt 1 -or $MinimumVersion -gt $ReleaseVersion) {
         throw 'Release and minimum versions must be positive, and minimum cannot exceed release'
     }
     if ($Production -and -not $SigningKey) { throw 'Production builds require an explicit signing key' }
     if ($Production -and $CrashTest) { throw 'Production builds cannot include the crash-test feature' }
     if ($Production -and $CanaryTest) { throw 'Production builds cannot include the canary-test feature' }
-    if ($Production -and ((-not $Desktop -and -not $Recovery) -or -not $AccountsFile -or -not $SecureBootCertificate -or -not $SecureBootKey)) {
-        throw 'Production builds require -Desktop or -Recovery, -AccountsFile, -SecureBootCertificate and -SecureBootKey'
+    if ($AccountsFile -and $SealedAccountsFile) { throw 'Choose one account database format' }
+    if ($Production -and ((-not $Desktop -and -not $Recovery) -or -not $SealedAccountsFile -or -not $SecureBootCertificate -or -not $SecureBootKey)) {
+        throw 'Production builds require -Desktop or -Recovery, -SealedAccountsFile, -SecureBootCertificate and -SecureBootKey'
     }
     if ($Production) {
         $null = Get-Command sbsign, sbverify -ErrorAction Stop
         $SecureBootCertificate = (Resolve-Path -LiteralPath $SecureBootCertificate).Path
         $SecureBootKey = (Resolve-Path -LiteralPath $SecureBootKey).Path
     }
-    if ($Recovery -and -not $AccountsFile) { throw 'Recovery builds require -AccountsFile' }
+    if ($Recovery -and -not $AccountsFile -and -not $SealedAccountsFile) { throw 'Recovery builds require an account database' }
     if ($LowMemory -and -not $Desktop -and -not $Recovery) { throw '-LowMemory requires -Desktop or -Recovery' }
-    if ($AccountsFile) {
+    if ($AccountsFile -or $SealedAccountsFile) {
         if (-not $Desktop -and -not $Recovery) { throw 'Account authentication requires -Desktop or -Recovery' }
-        $env:ZI_NATIVE_ACCOUNTS = (Resolve-Path -LiteralPath $AccountsFile).Path
-        & python scripts/accounts.py $env:ZI_NATIVE_ACCOUNTS list
+        $accountPath = if ($SealedAccountsFile) { $SealedAccountsFile } else { $AccountsFile }
+        $accountCheck = if ($SealedAccountsFile) { 'check-sealed' } else { 'list' }
+        $env:ZI_NATIVE_ACCOUNTS = (Resolve-Path -LiteralPath $accountPath).Path
+        & python scripts/accounts.py $env:ZI_NATIVE_ACCOUNTS $accountCheck
         if ($LASTEXITCODE) { throw 'Account database validation failed' }
     } else { Remove-Item Env:ZI_NATIVE_ACCOUNTS -ErrorAction SilentlyContinue }
     if ($NetworkExample -and -not $NetworkPolicy) { $NetworkPolicy = 'native/network/example.policy' }
@@ -88,8 +98,13 @@ try {
         Write-Warning 'Using a local development boot key. Production requires a separately protected signing key and firmware Secure Boot.'
     }
     $SigningKey = (Resolve-Path -LiteralPath $SigningKey).Path
+    if (-not $Production) {
+        # Keys made by older scripts inherited the folder's permissions.
+        & python scripts/sign-artifact.py protect $SigningKey
+        if ($LASTEXITCODE) { throw 'Signing key protection failed' }
+    }
     $link = (Resolve-Path -LiteralPath 'native/kernel/linker.ld').Path
-    # RUSTSEC-2026-0620 affects the nightly AVX-512 Dalek backend.
+    # Keep Dalek's vector backends, and their register state, out of the kernel.
     $env:RUSTFLAGS = '-C relocation-model=pic -C no-redzone=yes --cfg curve25519_dalek_backend="serial"'
     $initLink = (Resolve-Path -LiteralPath 'native/init/linker.ld').Path
     $appLink = (Resolve-Path -LiteralPath 'native/init/pie.ld').Path
@@ -150,6 +165,7 @@ try {
     if ($Desktop) { $features += 'desktop' }
     if ($Recovery) { $features += 'recovery' }
     if ($AccountsFile) { $features += 'authenticated' }
+    if ($SealedAccountsFile) { $features += 'sealed-accounts' }
     if ($StorageExample -or $CryptoExample -or $SyscallFuzz -or $InferenceExample -or $TransformerExample -or $RealModelExample -or $NetworkExample) { $features += 'storage-app' }
     if ($NetworkExample -or $NetworkPolicy) { $features += 'network' }
     if ($UsbUhci) { $features += 'usb-uhci' }
@@ -168,6 +184,7 @@ try {
     $kernelTarget = if ($CrashTest) { 'target/native-kernel-crash' }
         elseif ($Recovery) { 'target/native-kernel-recovery' }
         elseif ($AccountsFile) { 'target/native-kernel-authenticated' }
+        elseif ($SealedAccountsFile) { 'target/native-kernel-sealed' }
         elseif ($Desktop) { 'target/native-kernel-desktop' }
         elseif ($NetworkExample) { 'target/native-kernel-network' }
         elseif ($StorageExample -or $CryptoExample -or $SyscallFuzz -or $InferenceExample -or $TransformerExample -or $RealModelExample) { 'target/native-kernel-storage' }
@@ -207,6 +224,13 @@ try {
     } else { Copy-Item -LiteralPath $loader -Destination "$boot/BOOTX64.EFI" -Force }
     & python scripts/pack-iso.py --loader "$boot/BOOTX64.EFI" --output build/ziy-native.iso
     if ($LASTEXITCODE) { throw 'Native UEFI ISO creation failed' }
+    # Packaging accepts only an image whose recorded options are safe to publish.
+    [ordered]@{
+        sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath build/ziy-native.iso).Hash.ToLowerInvariant()
+        kernel_features = @($features)
+        application = if ($PublicPreview) { 'desktop' } else { 'development' }
+        profile = if ($PublicPreview) { 'public-preview' } else { 'development' }
+    } | ConvertTo-Json | Set-Content -Encoding ascii build/ziy-native.build.json
     Write-Output 'Native UEFI boot media: build/ziy-native.iso'
 } finally {
     if ($null -eq $oldFlags) { Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue } else { $env:RUSTFLAGS = $oldFlags }

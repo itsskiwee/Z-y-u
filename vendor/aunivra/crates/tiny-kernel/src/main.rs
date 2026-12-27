@@ -260,10 +260,13 @@ impl Console {
     }
 
     // Keep ordinary typeahead while a program runs. Ctrl+C is checked even
-    // when the queue is full or the program never makes a system call.
+    // when the queue is full or the program never makes a system call. An init
+    // image has no console to return to: input must never stop the desktop,
+    // because that would discard its lock screen.
     #[cfg(feature = "programs")]
     fn interrupted(&mut self) -> bool {
         match self.input() {
+            Some(3) if cfg!(feature = "init") => {}
             Some(3) => {
                 self.key_count = 0;
                 self.write(b"^C\n");
@@ -273,23 +276,8 @@ impl Console {
                 self.keys[self.key_count] = b;
                 self.key_count += 1;
             }
-            Some(last) => {
-                self.key_count = 0;
-                self.write(b"input queue full, cancelled\n");
-                // A pasted suffix must never become a fresh shell command.
-                if last != b'\n' {
-                    self.write(b"Press Enter to continue\n");
-                    loop {
-                        match self.input() {
-                            Some(b'\n' | 3) => break,
-                            Some(_) => {}
-                            None => self.idle(),
-                        }
-                    }
-                }
-                return true;
-            }
-            None => {}
+            // A full queue drops the newest key and leaves the program running.
+            Some(_) | None => {}
         }
         false
     }
@@ -424,11 +412,31 @@ pub extern "C" fn _start(bios: u32, _end: usize, _low: usize) -> ! {
     }
     unsafe { asm!("sti", options(nomem, nostack)) };
     #[cfg(feature = "init")]
-    files::command(&mut console, b"run", b"desktop.elf");
-    console.write(b"Type help for commands.\n");
-    command_loop(&mut console)
+    supervise(&mut console);
+    #[cfg(not(feature = "init"))]
+    {
+        console.write(b"Type help for commands.\n");
+        command_loop(&mut console)
+    }
 }
 
+/// Keep the desktop running. The kernel console has no authentication, so an
+/// init image never exposes it, even when the desktop faults or cannot start.
+#[cfg(feature = "init")]
+fn supervise(console: &mut Console) -> ! {
+    loop {
+        console.key_count = 0;
+        files::command(console, b"run", b"desktop.elf");
+        console.write(b"Desktop stopped, restarting\n");
+        // Bound the restart rate if the desktop fails immediately.
+        let start = timer::ticks();
+        while timer::ticks().wrapping_sub(start) < timer::TICKS_PER_SECOND {
+            console.idle();
+        }
+    }
+}
+
+#[cfg_attr(feature = "init", allow(dead_code))]
 fn command_loop(console: &mut Console) -> ! {
     let mut line = [0u8; LINE_CAPACITY];
     loop {

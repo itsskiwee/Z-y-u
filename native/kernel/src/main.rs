@@ -79,6 +79,9 @@ fn monitor_audit(kind: EventKind, detail: u64) {
 struct UserAccess;
 impl UserAccess {
     unsafe fn begin() -> Self {
+        // Prevent a mispredicted validation branch from reaching a supervisor
+        // copy through an attacker-controlled user address on supported CPUs.
+        unsafe { asm!("lfence", options(nostack, preserves_flags)); }
         if native_smap_enabled.load(Ordering::Relaxed) {
             unsafe { asm!("stac", options(nostack)); }
         }
@@ -104,6 +107,37 @@ unsafe fn enable_cpu_protections() {
     native_smap_enabled.store(features & (1 << 20) != 0, Ordering::Relaxed);
     serial(if features & (1 << 7) != 0 { b"ZIYOU native: SMEP enabled\n" } else { b"ZIYOU native: SMEP unavailable\n" });
     serial(if features & (1 << 20) != 0 { b"ZIYOU native: SMAP enabled\n" } else { b"ZIYOU native: SMAP unavailable\n" });
+}
+
+static PREDICTOR_BARRIER: AtomicBool = AtomicBool::new(false);
+
+/// Limit speculative leaks that separate page tables do not cover.
+unsafe fn enable_speculation_controls() {
+    if __cpuid(0).eax < 7 { return; }
+    let features = __cpuid_count(7, 0).edx;
+    unsafe {
+        // MD_CLEAR: VERW also overwrites the CPU's internal data buffers.
+        if features & (1 << 10) != 0 { interrupts::clear_buffers_on_exit(); }
+        // IBRS and IBPB, then IBRS_ALL in IA32_ARCH_CAPABILITIES. With IBRS_ALL,
+        // setting IBRS once restricts indirect branches in the kernel.
+        if features & (1 << 26) != 0 {
+            PREDICTOR_BARRIER.store(true, Ordering::Relaxed);
+            if features & (1 << 29) != 0 {
+                let low: u32;
+                asm!("rdmsr", in("ecx") 0x10au32, out("eax") low, out("edx") _, options(nomem, nostack));
+                if low & 2 != 0 {
+                    asm!("wrmsr", in("ecx") 0x48u32, in("eax") 1u32, in("edx") 0u32, options(nostack));
+                }
+            }
+        }
+    }
+}
+
+/// Discard branch predictions made by the previous process.
+unsafe fn flush_branch_predictor() {
+    if PREDICTOR_BARRIER.load(Ordering::Relaxed) {
+        unsafe { asm!("wrmsr", in("ecx") 0x49u32, in("eax") 1u32, in("edx") 0u32, options(nostack)); }
+    }
 }
 
 /// Check supervisor protections using the already validated conformance image.
@@ -210,6 +244,8 @@ static DONE: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 static WORK: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static USER_DONE: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 static USER_STATUS: [AtomicU64; 2] = [AtomicU64::new(u64::MAX), AtomicU64::new(u64::MAX)];
+// Page-fault error code from the conformance program's read of kernel memory.
+static KERNEL_READ_ERROR: AtomicU64 = AtomicU64::new(u64::MAX);
 static DEMAND_FAULTS: AtomicU64 = AtomicU64::new(0);
 static COW_FAULTS: AtomicU64 = AtomicU64::new(0);
 static ANONYMOUS_FAULTS: AtomicU64 = AtomicU64::new(0);
@@ -366,6 +402,9 @@ extern "C" fn native_page_fault(frame: *mut u64) -> usize {
     if error & 4 != 0 && (3..5).contains(&current) {
         let process = unsafe { space(current - 3) };
         let page = address & !4095;
+        if page == 0x1000 && unsafe { *(&raw const CONFORMANCE) } {
+            KERNEL_READ_ERROR.store(error, Ordering::Relaxed);
+        }
         if let Some(region) = unsafe { (*(&raw const REGIONS))[process].lookup(page) } {
             let permitted = error & 1 == 0 && error & 8 == 0
                 && (error & 2 == 0 || region.flags & abi::MAP_WRITE != 0)
@@ -1485,7 +1524,7 @@ extern "C" fn native_system_call(frame: *mut u64) -> usize {
                 let mut buffer = [0u8; abi::MAX_WRITE];
                 let valid = b <= abi::MAX_WRITE as u64 && copy_from_user(process, a, &mut buffer[..b as usize]);
                 if valid {
-                    serial(&buffer[..b as usize]);
+                    application_output(&buffer[..b as usize]);
                     frame.add(14).write(b);
                 } else {
                     frame.add(14).write(u64::MAX);
@@ -1562,8 +1601,10 @@ extern "C" fn native_system_call(frame: *mut u64) -> usize {
                         return schedule(frame as usize);
                     }
                     1 => {
+                        // End the whole process, whichever thread asked. This also
+                        // stops the second thread and closes its file handles.
                         session::logout();
-                        finish_user(slot, 0);
+                        finish_user(0, 0);
                         return schedule(frame as usize);
                     }
                     _ => { frame.add(14).write(u64::MAX); }
@@ -1594,7 +1635,26 @@ extern "C" fn native_system_call(frame: *mut u64) -> usize {
     }
 }
 
+/// An application's output line is unfinished. Used in authenticated builds.
+static APPLICATION_LINE: AtomicBool = AtomicBool::new(false);
+
+/// Write text from user mode. Control bytes could drive the operator's terminal,
+/// so only printable ASCII, tabs and newlines pass. Authenticated builds also
+/// mark every line, so an application cannot imitate the serial login prompt.
+fn application_output(bytes: &[u8]) {
+    for &b in bytes {
+        if session::ENABLED && !APPLICATION_LINE.load(Ordering::Relaxed) {
+            serial(b"app: ");
+        }
+        interrupts::out(0x3f8, zi_native_kernel::console::printable(b));
+        APPLICATION_LINE.store(session::ENABLED && b != b'\n', Ordering::Relaxed);
+    }
+}
+
 fn serial(bytes: &[u8]) {
+    if APPLICATION_LINE.swap(false, Ordering::Relaxed) {
+        interrupts::out(0x3f8, b'\n');
+    }
     for &b in bytes {
         interrupts::out(0x3f8, b);
     }
@@ -1945,6 +2005,12 @@ extern "C" fn _start(info: *mut BootInfo) -> ! {
     if !cpu_features() {
         fatal(b"ZIYOU native: NX is required");
     }
+    let Some(disabled) = pci::quarantine_bus_masters() else {
+        fatal(b"cannot disable unclaimed PCI bus mastering");
+    };
+    serial(b"ZIYOU native: disabled unclaimed PCI bus masters=");
+    number(disabled as u64);
+    serial(b"\n");
     clock::initialize();
     #[cfg(feature = "network")]
     {
@@ -1977,7 +2043,12 @@ extern "C" fn _start(info: *mut BootInfo) -> ! {
     let emergency =
         unsafe { ptr::addr_of!((*(&raw const EMERGENCY_STACK)).data) as u64 + STACK_BYTES as u64 };
     unsafe {
+        let [code, data] = interrupts::trampoline();
+        if !paging::install_entry(code, data, emergency) {
+            fatal(b"user page table setup failed");
+        }
         interrupts::install(ring0_stack, emergency);
+        enable_speculation_controls();
     }
     for guard in guards {
         if !unsafe { protection_tests(guard) } {
@@ -2018,6 +2089,12 @@ extern "C" fn _start(info: *mut BootInfo) -> ! {
     {
         fatal(b"native user self-test failed");
     }
+    // The page exists in the kernel's tables. A user fault with the present bit
+    // clear shows that the running user tables did not contain it.
+    if KERNEL_READ_ERROR.load(Ordering::Relaxed) != 4 {
+        fatal(b"kernel page table isolation self-test failed");
+    }
+    serial(b"ZIYOU native: kernel page table isolation passed\n");
     if !unsafe { release_users() } || unsafe { (&*(&raw const FRAMES)).stats().free } != free_before
     {
         fatal(b"native process reclamation failed");

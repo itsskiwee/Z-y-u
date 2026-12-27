@@ -2,22 +2,30 @@ name: Dependency security audit
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pin actions by commit, because a tag or branch can be moved.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.23.0 --locked
-      - name: Audit native lockfiles
+      - name: Audit every lockfile
         run: |
-          # Native kernel and loader builds enforce Dalek's serial backend.
-          # RUSTSEC-2026-0620 affects the AVX-512 backend of the locked version.
-          cargo audit --file native/kernel/Cargo.lock --no-yanked --ignore RUSTSEC-2026-0620
-          for name in loader init desktop example security file-crypto network tensor; do
-            cargo audit --file "native/$name/Cargo.lock" --no-fetch --no-yanked --ignore RUSTSEC-2026-0620
-          done
-      - name: Report legacy workspace advisories
-        continue-on-error: true
-        run: cargo audit --file Cargo.lock --no-fetch --no-yanked
+          # vendor/embedded-tls/Cargo.lock is upstream's and is not used here.
+          git ls-files 'Cargo.lock' '*/Cargo.lock' ':!vendor/embedded-tls/Cargo.lock' > lockfiles
+          test -s lockfiles
+          status=0
+          while read -r file; do
+            echo "== $file"
+            cargo audit --file "$file" --no-yanked --deny unsound || status=1
+          done < lockfiles
+          exit "$status"

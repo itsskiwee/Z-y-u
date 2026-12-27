@@ -2,6 +2,8 @@
 #![no_std]
 
 pub mod accounts;
+#[cfg(feature = "sealed-accounts")]
+pub mod sealed_accounts;
 
 use ed25519_dalek::{Signature, VerifyingKey};
 pub use sha2::{Digest, Sha256, Sha512};

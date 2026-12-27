@@ -32,6 +32,8 @@ use rustls_pki_types::{
 };
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
+include!(concat!(env!("OUT_DIR"), "/crls.rs"));
+
 pub struct HardwareRng;
 static CERT_FAILURE: AtomicU8 = AtomicU8::new(0);
 
@@ -147,9 +149,9 @@ impl SignatureVerificationAlgorithm for Algorithm {
                 if key.len() > 1100 {
                     return Err(InvalidSignature);
                 }
-                let key = rsa::RsaPublicKey::from_pkcs1_der(key).map_err(|_| InvalidSignature)?;
-                if !(2048..=8192).contains(&key.n().bits())
-                    || key.e().bits() > 33
+                let key = rsa::PublicKey::from_pkcs1_der(key).map_err(|_| InvalidSignature)?;
+                if !(2048..=8192).contains(&key.n().bit_width())
+                    || key.e().bit_width() > 33
                     || sig.len() != key.size()
                 {
                     return Err(InvalidSignature);
@@ -170,9 +172,9 @@ impl SignatureVerificationAlgorithm for Algorithm {
                         &Sha512::digest(msg),
                         sig,
                     ),
-                    Pss256 => key.verify(rsa::Pss::new::<Sha256>(), &Sha256::digest(msg), sig),
-                    Pss384 => key.verify(rsa::Pss::new::<Sha384>(), &Sha384::digest(msg), sig),
-                    Pss512 => key.verify(rsa::Pss::new::<Sha512>(), &Sha512::digest(msg), sig),
+                    Pss256 => key.pss_verify::<Sha256>(msg, sig),
+                    Pss384 => key.pss_verify::<Sha384>(msg, sig),
+                    Pss512 => key.pss_verify::<Sha512>(msg, sig),
                     _ => return Err(InvalidSignature),
                 };
                 result.map_err(|_| InvalidSignature)
@@ -263,6 +265,27 @@ mod tests {
         cert.verify_is_valid_for_subject_name(&ServerName::try_from("www.instagram.com").unwrap()).unwrap();
         assert!(cert.verify_is_valid_for_subject_name(&ServerName::try_from("evil.example").unwrap()).is_err());
     }
+
+    #[test]
+    fn configured_crl_rejects_revoked_certificates() {
+        let root = CertificateDer::from(&include_bytes!("../../../tests/fixtures/browser-crl/root.der")[..]);
+        let leaf = CertificateDer::from(&include_bytes!("../../../tests/fixtures/browser-crl/leaf.der")[..]);
+        let anchor = webpki::anchor_from_trusted_cert(&root).unwrap();
+        let cert = webpki::EndEntityCert::try_from(&leaf).unwrap();
+        let time = UnixTime::since_unix_epoch(Duration::from_secs(1_800_000_000));
+        for (bytes, expected) in [
+            (&include_bytes!("../../../tests/fixtures/browser-crl/good.der")[..], true),
+            (&include_bytes!("../../../tests/fixtures/browser-crl/revoked.der")[..], false),
+        ] {
+            let crl: webpki::CertRevocationList<'_> =
+                webpki::BorrowedCertRevocationList::from_der(bytes).unwrap().into();
+            let refs = [&crl];
+            let options = webpki::RevocationOptionsBuilder::new(&refs).unwrap()
+                .with_expiration_policy(webpki::ExpirationPolicy::Enforce).build();
+            assert_eq!(cert.verify_for_usage(ALGORITHMS, core::slice::from_ref(&anchor),
+                &[], time, webpki::KeyUsage::server_auth(), Some(options), None).is_ok(), expected);
+        }
+    }
 }
 
 pub struct Verifier<'a> {
@@ -289,7 +312,7 @@ impl TlsVerifier<Aes128GcmSha256> for Verifier<'_> {
     }
     fn verify_certificate(
         &mut self,
-        transcript: &Sha256,
+        transcript: &transcript_hash::Sha256,
         cert: CertificateRef<'_>,
     ) -> Result<(), TlsError> {
         let Some(CertificateEntryRef::X509(leaf)) = cert.entries.first() else {
@@ -319,13 +342,26 @@ impl TlsVerifier<Aes128GcmSha256> for Verifier<'_> {
             return Err(certificate_failure(2));
         }
         let time = UnixTime::since_unix_epoch(Duration::from_secs(u64::from(epoch)));
+        // Configured CRLs are checked for the entire chain. Missing, malformed,
+        // expired or unverifiable CRLs cause the connection to fail closed.
+        let crls = CRL_BYTES.iter().map(|bytes| {
+            webpki::BorrowedCertRevocationList::from_der(bytes).map(Into::into)
+        }).collect::<Result<Vec<webpki::CertRevocationList<'_>>, _>>()
+            .map_err(|_| certificate_failure(6))?;
+        let crl_refs: Vec<_> = crls.iter().collect();
+        let revocation = if crl_refs.is_empty() { None } else {
+            Some(webpki::RevocationOptionsBuilder::new(&crl_refs)
+                .map_err(|_| certificate_failure(6))?
+                .with_expiration_policy(webpki::ExpirationPolicy::Enforce)
+                .build())
+        };
         end.verify_for_usage(
             ALGORITHMS,
             webpki_roots::TLS_SERVER_ROOTS,
             &intermediates[..n],
             time,
             webpki::KeyUsage::server_auth(),
-            None,
+            revocation,
             None,
         )
         .map_err(|error| certificate_failure(match error {
@@ -340,7 +376,7 @@ impl TlsVerifier<Aes128GcmSha256> for Verifier<'_> {
         self.leaf.clear();
         self.leaf.extend_from_slice(leaf);
         self.transcript
-            .copy_from_slice(&transcript.clone().finalize());
+            .copy_from_slice(&transcript_hash::Digest::finalize(transcript.clone()));
         Ok(())
     }
     fn verify_signature(&mut self, verify: CertificateVerifyRef<'_>) -> Result<(), TlsError> {

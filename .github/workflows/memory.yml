@@ -2,13 +2,20 @@ name: Memory regression
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   memory:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Pin actions by commit, because a tag or branch can be moved.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
           components: clippy
       - name: Native security static analysis
         run: |
@@ -31,6 +38,10 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_native_update.py
       - name: Native release inventory tests
         run: python3 -m unittest discover -s tests -p test_native_sbom.py
+      - name: Release packaging and signing key tests
+        run: python3 -m unittest discover -s tests -p test_release_tools.py
+      - name: Browser address and certificate tests
+        run: cargo test -p zi-browser --lib --locked
       - name: Native socket API check
         run: cargo check --manifest-path native/network/Cargo.toml --locked
       - name: Reproduce Llama test fixture

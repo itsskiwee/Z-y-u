@@ -1,10 +1,10 @@
-use zi_desktop::lock::{self, CREDENTIAL_BYTES};
+use zi_desktop::lock;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CaptureMode { Off, Armed, Selecting(u16, u16) }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LockMode { Off, Set, Confirm, Unlock }
+enum LockMode { Off, Set, Confirm, Unlock, Unavailable }
 
 struct SessionLock {
     mode: LockMode,
@@ -12,27 +12,37 @@ struct SessionLock {
     len: usize,
     first: [u8; 32],
     first_len: usize,
-    credential: [u8; CREDENTIAL_BYTES],
     message: &'static [u8],
 }
 
 impl SessionLock {
     const fn new() -> Self {
         Self { mode: LockMode::Off, input: [0; 32], len: 0, first: [0; 32], first_len: 0,
-            credential: [0; CREDENTIAL_BYTES], message: b"" }
+            message: b"" }
     }
     fn start(&mut self) -> Result<(), &'static [u8]> {
         *self = Self::new();
-        match user::read(b"data/zi-lock", &mut self.credential) {
-            Ok(CREDENTIAL_BYTES) if self.credential[0] == 1 => self.mode = LockMode::Unlock,
-            Err(aunivra_tiny_abi::error::MISSING) => self.mode = LockMode::Set,
-            _ => return Err(b"Lock settings could not be read"),
+        match user::lock_begin() {
+            Ok(0) => self.mode = LockMode::Set,
+            Ok(1) => self.mode = LockMode::Unlock,
+            _ => { self.mode = LockMode::Unavailable; self.message = b"Lock settings could not be read"; }
         }
         Ok(())
     }
+    /// Lock a new desktop when a passphrase exists. A crash or reboot must not
+    /// bypass the lock, so a damaged credential leaves the session locked.
+    fn arm(&mut self) {
+        *self = Self::new();
+        match user::lock_state() {
+            Ok(0) | Ok(2) => return,
+            Ok(1) => {},
+            _ => { self.mode = LockMode::Unavailable; self.message = b"Lock settings could not be read"; return; }
+        }
+        self.mode = LockMode::Unlock;
+    }
     fn handle(&mut self, key: u8) {
         match key {
-            27 if self.mode != LockMode::Unlock => { *self = Self::new(); }
+            27 if matches!(self.mode, LockMode::Set | LockMode::Confirm) => { *self = Self::new(); }
             8 if self.len != 0 => { self.len -= 1; self.input[self.len] = 0; }
             b'\n' => match self.mode {
                 LockMode::Set if self.len >= 4 => {
@@ -44,11 +54,12 @@ impl SessionLock {
                     let mut salt = [0; 16];
                     if user::random(&mut salt).is_err() { self.message = b"Hardware randomness unavailable"; }
                     else {
-                        let credential = lock::credential(&self.input[..self.len], salt);
-                        if user::save(b"data/zi-lock", &credential).is_ok() {
-                            self.credential = credential; self.mode = LockMode::Unlock; self.message = b"";
+                        let mut credential = lock::credential(&self.input[..self.len], salt);
+                        if user::lock_set(&credential).is_ok() {
+                            self.mode = LockMode::Unlock; self.message = b"";
                             self.first.fill(0); self.first_len = 0;
                         } else { self.message = b"Could not save lock settings"; }
+                        credential.fill(0);
                     }
                     self.input.fill(0); self.len = 0;
                 }
@@ -56,8 +67,20 @@ impl SessionLock {
                     self.input.fill(0); self.len = 0; self.first.fill(0); self.first_len = 0;
                     self.mode = LockMode::Set; self.message = b"Passphrases did not match";
                 }
-                LockMode::Unlock if lock::verify(&self.input[..self.len], &self.credential) => *self = Self::new(),
-                LockMode::Unlock => { self.input.fill(0); self.len = 0; self.message = b"Incorrect passphrase"; }
+                LockMode::Unlock => {
+                    let mut salt = [0; 16];
+                    if user::lock_salt(&mut salt).is_ok() {
+                        let mut candidate = lock::credential(&self.input[..self.len], salt);
+                        match user::lock_verify(&candidate) {
+                            Ok(_) => *self = Self::new(),
+                            Err(aunivra_tiny_abi::error::TIMEOUT) => self.message = b"Please wait before trying again",
+                            Err(_) => self.message = b"Incorrect passphrase",
+                        }
+                        candidate.fill(0);
+                    } else { self.message = b"Lock settings could not be read"; }
+                    self.input.fill(0); self.len = 0;
+                }
+                LockMode::Unavailable => { self.arm(); }
                 LockMode::Off => {}
             },
             b if (32..=126).contains(&b) && self.len < self.input.len() => {
@@ -859,7 +882,9 @@ impl Desktop {
         let stars = [b'*'; 32];
         r.text(151, 190, BLACK, &stars[..self.lock.len]);
         r.text(145, 223, MUTED, if self.lock.mode == LockMode::Unlock { b"Press Enter to unlock" } else { b"Press Enter to continue" });
-        if self.lock.mode != LockMode::Unlock { r.text(145, 244, MUTED, b"Esc cancels setup"); }
+        if matches!(self.lock.mode, LockMode::Set | LockMode::Confirm) {
+            r.text(145, 244, MUTED, b"Esc cancels setup");
+        }
         r.text(145, 278, BLACK, self.lock.message);
     }
 

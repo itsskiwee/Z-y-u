@@ -109,11 +109,8 @@ pub mod disk {
         let mode = user::file_mode(&src[..sn]).map_err(|_| b"Cannot inspect source" as Failure)?;
         let mut data = [0; 4096];
         let n = user::read(&src[..sn], &mut data).map_err(|_| b"Cannot read source" as Failure)?;
-        user::save(&dst[..dn], &data[..n]).map_err(|_| b"Cannot write destination. Check free slots." as Failure)?;
-        if user::chmod(&dst[..dn], mode).is_err() {
-            let _ = user::remove(&dst[..dn]);
-            return Err(b"Cannot preserve destination permissions");
-        }
+        user::create_file(&dst[..dn], &data[..n], mode)
+            .map_err(|_| b"Cannot write destination. Check free slots." as Failure)?;
         Ok(())
     }
 
@@ -137,11 +134,7 @@ pub mod disk {
         if user::list(&src[..sn], &mut children).map_err(|_| b"Cannot read directory" as Failure)? != 0 {
             return Err(b"Only empty folders can be renamed");
         }
-        user::mkdir(&dst[..dn]).map_err(|_| b"Cannot create destination folder" as Failure)?;
-        if user::chmod(&dst[..dn], mode).is_err() {
-            let _ = user::remove(&dst[..dn]);
-            return Err(b"Cannot preserve folder permissions");
-        }
+        user::create_directory(&dst[..dn], mode).map_err(|_| b"Cannot create destination folder" as Failure)?;
         if user::remove(&src[..sn]).is_err() {
             let _ = user::remove(&dst[..dn]);
             return Err(b"Cannot remove source folder");

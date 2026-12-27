@@ -4,11 +4,20 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
+[features]
+sealed-accounts = ["dep:chacha20poly1305"]
+
 [dependencies]
-ed25519-dalek = { version = "=2.2.0", default-features = false }
+ed25519-dalek = { version = "=3.0.0", default-features = false }
 sha2 = { version = "=0.10.9", default-features = false }
 pbkdf2 = { version = "=0.12.2", default-features = false, features = ["hmac"] }
 subtle = { version = "=2.6.1", default-features = false }
 zeroize = { version = "=1.8.2", default-features = false }
+chacha20poly1305 = { version = "=0.10.1", default-features = false, optional = true }
+
+[[bin]]
+name = "seal-accounts"
+path = "src/bin/seal-accounts.rs"
+required-features = ["sealed-accounts"]
 
 [workspace]

@@ -119,6 +119,11 @@ def main():
             command_line("mv legacy moved")
             wait(lambda: entry(image, b"legacy") is None and entry(image, b"moved") == (0o400, False), "move preserves mode")
             assert content(b"moved") == b"changed\n"
+            command_line("echo existing > target")
+            wait(lambda: content(b"target") == b"existing\n", "existing destination")
+            command_line("mv moved target")
+            wait(lambda: screen_contains("Cannot create destination"), "exclusive move destination")
+            assert content(b"moved") == b"changed\n" and content(b"target") == b"existing\n"
             command_line("mkdir private")
             wait(lambda: entry(image, b"private") == (0o777, True), "directory")
             command_line("echo secret > private/note")

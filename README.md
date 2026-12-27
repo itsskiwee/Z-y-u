@@ -20,6 +20,11 @@ and their remaining scope.
 The [security coverage checklist](docs/security-coverage.md) records native
 protections, verification commands and remaining production requirements.
 
+The legacy desktop is intended for trusted applications. It does not provide
+per-user filesystem ownership or isolation between trusted applications. The
+native desktop remains experimental. Review the [audit checklist](docs/project-audit-checklist.md)
+before deploying either build with sensitive data or publishing an image.
+
 ## Run
 
 The Windows build uses Rust, Python 3, and QEMU. The pinned Rust toolchains can
@@ -41,7 +46,7 @@ your files.
 
 A prebuilt image is available in [dist/ziy-boot.zip](dist/ziy-boot.zip).
 It includes the image checksum. After rebuilding, run
-`python scripts/package.py` to refresh the package.
+`python scripts/package.py --development` to refresh an unsigned development package.
 
 For x64 UEFI and ISO media, install the UEFI target and use the separate build.
 
@@ -51,7 +56,7 @@ rustup target add x86_64-unknown-uefi --toolchain 1.99.0-x86_64-pc-windows-gnu
 python tests/uefi.py
 python tests/uefi.py --iso --no-data
 python tests/uefi.py --bios
-python scripts/package-uefi.py
+python scripts/package-uefi.py --development
 ```
 
 See [UEFI boot media](docs/uefi.md) for the hybrid disk, ISO, and limitations.
@@ -70,6 +75,17 @@ python tests/native_storage.py --transformer
 ```
 
 The default native image and checksum are in [dist/ziy-native.zip](dist/ziy-native.zip).
+Tracked archives predate the current verification gates. Rebuild and verify
+their signatures before distributing them.
+The packaging scripts require `--development` for unsigned archives. For a
+signed release, pass `--key` and `--version`. This writes a signed manifest
+beside the archive. Distribute the trusted public key fingerprint separately.
+
+For a signed native preview, build with
+`.\scripts\build-native.ps1 -Desktop -PublicPreview -SigningKey <boot-key.pem>`,
+then package with `python scripts/package-native.py --key <release-key.pem> --version 1`.
+The public preview has no account database or login protection. Authenticated
+images and test builds remain private and are rejected by public packaging.
 Run `.\scripts\verify.ps1` for the full build and regression suite.
 
 ## Desktop
@@ -86,8 +102,11 @@ Print Screen saves a PNG and Win+Shift+S selects a region. Screenshots share
 the 4 KiB per-file storage limit. Open saved PNGs from Files.
 
 Win+L sets up or opens the desktop lock. It uses a salted PBKDF2 passphrase
-and requires writable storage and RDRAND. The lock protects the current
-desktop session. System-wide accounts and boot authentication remain open.
+and requires writable storage and RDRAND. Once a passphrase is set, the
+desktop also starts locked after a reboot or a crash. The data disk is not
+encrypted, so the lock does not protect it from someone who can remove it.
+If the stored passphrase is damaged, the desktop stays locked. System-wide
+accounts remain open.
 Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V support text in the browser address,
 file editor and shell input, up to 1 KiB.
 
@@ -140,7 +159,10 @@ Tab cycles the address and navigation controls. Back, Forward and Reload
 are available below the page.
 
 The browser uses DNS, TCP, TLS 1.3, and WebPKI certificate validation with
-Mozilla trust roots. The PC clock must be set correctly in UTC. TLS requires
+Mozilla trust roots. Default builds do not check revocation. Optional strict
+offline CRL checking is described in [security coverage](docs/security-coverage.md).
+A loaded page's address always shows the end of its host name.
+The PC clock must be set correctly in UTC. TLS requires
 the CPU's RDRAND feature and fails if hardware entropy is unavailable.
 The current renderer displays HTML and plain text with a CP437 bitmap font.
 It supports redirects and chunked responses. The browser streams responses,

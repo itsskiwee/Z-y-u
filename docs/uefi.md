@@ -7,7 +7,7 @@ Build the BIOS image and both UEFI media formats from the repository root.
 python tests/uefi.py
 python tests/uefi.py --iso
 python tests/uefi.py --bios
-python scripts/package-uefi.py
+python scripts/package-uefi.py --development
 ```
 
 The pinned Rust toolchain needs the `x86_64-unknown-uefi` target. The tests use

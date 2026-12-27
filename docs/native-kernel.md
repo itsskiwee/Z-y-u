@@ -155,7 +155,7 @@ remain open.
 The build signs the kernel with an Ed25519 manifest. The loader verifies its
 embedded public key and minimum version. A development key is created under
 `local/boot-signing` when no key is supplied. Production builds require
-`-Desktop`, `-AccountsFile`, `-SigningKey`, `-SecureBootCertificate`,
+`-Desktop` or `-Recovery`, `-SealedAccountsFile`, `-SigningKey`, `-SecureBootCertificate`,
 `-SecureBootKey` and `-Production`. The build uses `sbsign` and `sbverify`.
 Firmware must independently trust the loader for an authenticated chain.
 Persistent rollback counters, package installation, atomic updates and recovery
@@ -169,18 +169,27 @@ entropy. The canary regression deliberately corrupts the guard and halts.
 ## Authenticated desktop
 
 Provision an account database in a private location and rebuild the desktop.
-The database contains salted password hashes and is embedded in the signed kernel.
-Keep the database, signing keys and build artifacts protected.
+The plaintext database contains salted password hashes. Seal it before building
+production media. The vault uses XChaCha20-Poly1305 with a PBKDF2-derived key.
+Keep the plaintext database, signing keys and build artifacts protected.
 
 ```powershell
 python scripts/accounts.py local/accounts.bin init
 python scripts/accounts.py local/accounts.bin add alice --uid 1000 --gid 1000
 .\scripts\build-native.ps1 -Desktop -AccountsFile local/accounts.bin
+python scripts/accounts.py local/accounts.bin seal local/accounts.sealed
+.\scripts\build-native.ps1 -Desktop -SealedAccountsFile local/accounts.sealed
 ```
 
 The account tool prompts for passwords. The `reset`, `remove` and `list` commands
 manage existing accounts. Rebuild after changes. The `lock` and `logout` shell
-commands control the session. Only the session owner can unlock it. Administrators
+commands control the session. Only the session owner can unlock it. The sealed
+build prompts for the vault passphrase at boot, before individual login. Use a
+strong, separate passphrase because a copied image permits offline guessing.
+The decrypted database remains in kernel memory until reboot. Vault encryption
+does not protect against a compromised running kernel or physical memory access.
+`-AccountsFile` remains available for private development builds. Public preview
+packaging rejects both account formats. Administrators
 can create `/home` and `/home/alice` on the data volume. Standard accounts can
 access their own home and `/groups/<primary-gid>` paths. These are kernel-enforced
 path rules on FAT32, which has no per-file ownership metadata.
@@ -305,6 +314,7 @@ repair and recovery of corrupted volumes remain open.
 ```powershell
 .\scripts\build-native.ps1 -Recovery -AccountsFile <trusted-accounts.bin>
 python tests/native_recovery.py
+python tests/native_auth.py --sealed
 ```
 
 The test creates disposable accounts and disks and replaces

@@ -14,7 +14,7 @@ mod firewall;
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
         assert_eq!(env::var("CARGO_CFG_CURVE25519_DALEK_BACKEND").as_deref(), Ok("serial"),
-            "native kernel builds require --cfg curve25519_dalek_backend=\"serial\" (RUSTSEC-2026-0620)");
+            "native kernel builds require --cfg curve25519_dalek_backend=\"serial\" to keep vector registers out of kernel code");
     }
     println!("cargo:rerun-if-env-changed=ZI_SYSCALL_POLICY");
     let syscall_policy = if let Some(path) = env::var_os("ZI_SYSCALL_POLICY") {
@@ -49,5 +49,10 @@ fn main() {
     }
     if env::var_os("CARGO_FEATURE_AUTHENTICATED").is_some() {
         assert!(env::var_os("ZI_NATIVE_ACCOUNTS").is_some(), "authenticated builds require an account database");
+    }
+    if env::var_os("CARGO_FEATURE_SEALED_ACCOUNTS").is_some() {
+        let blob = fs::read(PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("accounts.bin")).unwrap();
+        assert!(blob.starts_with(b"ZIYSEAL1") && (76..=3148).contains(&blob.len()),
+            "sealed accounts require a valid encrypted vault");
     }
 }

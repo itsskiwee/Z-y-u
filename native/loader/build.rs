@@ -3,7 +3,7 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("uefi") {
         assert_eq!(env::var("CARGO_CFG_CURVE25519_DALEK_BACKEND").as_deref(), Ok("serial"),
-            "native loader builds require --cfg curve25519_dalek_backend=\"serial\" (RUSTSEC-2026-0620)");
+            "native loader builds require --cfg curve25519_dalek_backend=\"serial\"");
     }
     println!("cargo:rerun-if-env-changed=ZI_NATIVE_KERNEL");
     let path = PathBuf::from(

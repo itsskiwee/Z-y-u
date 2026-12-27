@@ -75,15 +75,68 @@ pub unsafe fn map_mmio(physical: u64, bytes: u64) -> Option<usize> {
     Some((MMIO_BASE + offset) as usize)
 }
 
+// Shared by every user address space. It maps the trap entry pages at their
+// identity addresses and nothing else from the kernel.
+const ENTRY_TABLES: usize = 8;
+#[repr(C, align(4096))]
+struct EntryTables {
+    pointer: [u64; 512],
+    tables: [[u64; 512]; ENTRY_TABLES],
+}
+static mut ENTRY: EntryTables = EntryTables {
+    pointer: [0; 512],
+    tables: [[0; 512]; ENTRY_TABLES],
+};
+static mut ENTRY_USED: usize = 0;
+
+/// Keep one kernel page mapped, for the supervisor only, while user code runs.
+unsafe fn map_entry_page(address: u64, executable: bool) -> bool {
+    if address >= 0x1_0000_0000 || address & 4095 != 0 { return false; }
+    unsafe {
+        let mut table = (&raw mut ENTRY.pointer).cast::<u64>();
+        for shift in [30, 21] {
+            let entry = table.add((address >> shift) as usize & 511);
+            if entry.read() == 0 {
+                let used = (&raw const ENTRY_USED).read();
+                if used == ENTRY_TABLES { return false; }
+                (&raw mut ENTRY_USED).write(used + 1);
+                entry.write((&raw const ENTRY.tables).cast::<[u64; 512]>().add(used) as u64 | 3);
+            }
+            table = (entry.read() & ADDRESS) as *mut u64;
+        }
+        table.add((address >> 12) as usize & 511)
+            .write(address | if executable { 1 } else { 3 | NX });
+    }
+    true
+}
+
+/// Build the kernel part of every user address space. Call once, after `install`.
+pub unsafe fn install_entry(code: (u64, u64), data: (u64, u64), emergency_stack: u64) -> bool {
+    unsafe {
+        (code.0..code.1).step_by(PAGE).all(|page| map_entry_page(page, true))
+            && (data.0..data.1).step_by(PAGE).all(|page| map_entry_page(page, false))
+            // The processor's own pushes fit in the top page of this stack.
+            && map_entry_page(emergency_stack - PAGE as u64, false)
+    }
+}
+
+/// The address space used by kernel threads.
+pub fn master_root() -> u64 { unsafe { &raw const TABLES.root as u64 } }
+
+// `root` is active in the kernel and maps the kernel and the process.
+// `user_root` is active in user mode and shares only the process's own tables,
+// so speculative reads from user code cannot reach kernel memory.
 #[repr(C, align(4096))]
 struct UserTables {
     root: [u64; 512],
+    user_root: [u64; 512],
     pointer: [u64; 512],
     directory: [u64; 512],
     pages: [u64; 512],
 }
 const EMPTY_USER: UserTables = UserTables {
     root: [0; 512],
+    user_root: [0; 512],
     pointer: [0; 512],
     directory: [0; 512],
     pages: [0; 512],
@@ -173,13 +226,15 @@ pub unsafe fn install(guards: &[u64]) -> bool {
     true
 }
 
-/// Create a private address space. Kernel identity mappings stay supervisor-only.
+/// Create a private address space. User mode runs without the kernel mappings.
 pub unsafe fn install_user(index: usize, stack: u64, shared: u64) {
     unsafe {
         let t = user_tables(index);
         (*t).root[0] = ptr::addr_of!((*(&raw const TABLES)).pointer) as u64 | 3;
         (*t).root[2] = (*(&raw const TABLES)).root[2];
         (*t).root[1] = ptr::addr_of!((*t).pointer) as u64 | 7;
+        (*t).user_root[0] = &raw const ENTRY.pointer as u64 | 3;
+        (*t).user_root[1] = (*t).root[1];
         (*t).pointer[0] = ptr::addr_of!((*t).directory) as u64 | 7;
         (*t).directory[0] = ptr::addr_of!((*t).pages) as u64 | 7;
         if shared != 0 {
@@ -196,7 +251,13 @@ pub unsafe fn install_user(index: usize, stack: u64, shared: u64) {
 pub unsafe fn activate(index: Option<usize>) {
     unsafe {
         let root = match index {
-            Some(i) => ptr::addr_of!((*user_tables(i)).root),
+            Some(i) => {
+                let tables = user_tables(i);
+                let root = ptr::addr_of!((*tables).root);
+                super::interrupts::set_roots(root as u64, ptr::addr_of!((*tables).user_root) as u64);
+                super::flush_branch_predictor();
+                root
+            }
             None => ptr::addr_of!((*(&raw const TABLES)).root),
         };
         asm!("mov cr3, {}", in(reg) root, options(nostack));

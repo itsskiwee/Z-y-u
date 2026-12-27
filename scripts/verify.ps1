@@ -27,6 +27,12 @@ try {
     Invoke-ZiyouVerificationStep 'Native security unit tests' {
         cargo test --manifest-path native/security/Cargo.toml --lib --locked --target-dir $hostTarget
     }
+    Invoke-ZiyouVerificationStep 'Encrypted account vault tests' {
+        cargo test --manifest-path native/security/Cargo.toml --lib --release --features sealed-accounts --locked --target-dir $hostTarget
+    }
+    Invoke-ZiyouVerificationStep 'Account provisioning tests' {
+        python -m unittest discover -s tests -p test_accounts.py
+    }
     Invoke-ZiyouVerificationStep 'Native authenticated encryption unit tests' {
         cargo test --manifest-path native/file-crypto/Cargo.toml --lib --locked --target-dir $hostTarget
     }
@@ -35,6 +41,9 @@ try {
     }
     Invoke-ZiyouVerificationStep 'Native release inventory tests' {
         python -m unittest discover -s tests -p test_native_sbom.py
+    }
+    Invoke-ZiyouVerificationStep 'Release packaging and signing key tests' {
+        python -m unittest discover -s tests -p test_release_tools.py
     }
     Invoke-ZiyouVerificationStep 'Native socket API check' {
         cargo check --manifest-path native/network/Cargo.toml --locked --target-dir $hostTarget
@@ -86,6 +95,7 @@ try {
         Invoke-ZiyouVerificationStep 'Native USB shutdown and persistence' { python tests/native_shutdown.py --controller USB }
         Invoke-ZiyouVerificationStep 'Native hardware entropy reseeding' { python tests/native_endurance.py --seconds 70 --interval 15 --cpu max --require-reseed }
         Invoke-ZiyouVerificationStep 'Native authentication and filesystem isolation' { python tests/native_auth.py }
+        Invoke-ZiyouVerificationStep 'Native encrypted account vault and login' { python tests/native_auth.py --sealed }
         Invoke-ZiyouVerificationStep 'Native recovery console' { python tests/native_recovery.py }
         Invoke-ZiyouVerificationStep 'Native storage build' { .\scripts\build-native.ps1 -StorageExample }
         Invoke-ZiyouVerificationStep 'Native FAT32 and file mappings' { python tests/native_storage.py }
@@ -112,12 +122,14 @@ try {
     Invoke-ZiyouVerificationStep 'Reproducible UEFI loaders' { python tests/reproducible.py }
     Invoke-ZiyouVerificationStep 'BIOS boot and desktop' { python tests/boot.py }
     Invoke-ZiyouVerificationStep 'Desktop interactions' { python tests/desktop.py }
+    Invoke-ZiyouVerificationStep 'Desktop lock' { python tests/desktop_lock.py }
     Invoke-ZiyouVerificationStep 'File and terminal workflows' { python tests/workflows.py }
     Invoke-ZiyouVerificationStep 'File permissions' { python tests/permissions.py }
     Invoke-ZiyouVerificationStep 'Calendar, editor and settings' { python tests/desktop_features.py }
     Invoke-ZiyouVerificationStep 'Low-storage warning' { python tests/capacity_warning.py }
     Invoke-ZiyouVerificationStep 'Interrupted writes' { python tests/power_loss.py }
     Invoke-ZiyouVerificationStep 'UEFI disk boot' { python tests/uefi.py }
+    Invoke-ZiyouVerificationStep 'UEFI ISO boot with data volume' { python tests/uefi.py --iso }
     Invoke-ZiyouVerificationStep 'UEFI ISO boot' { python tests/uefi.py --iso --no-data }
     Invoke-ZiyouVerificationStep 'Hybrid BIOS boot' { python tests/uefi.py --bios }
     Write-Host 'All verification steps passed.'

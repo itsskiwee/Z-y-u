@@ -72,6 +72,44 @@ impl Device {
     }
 }
 
+/// Stop firmware-enabled endpoint DMA before the kernel claims devices. Drivers
+/// explicitly re-enable bus mastering when needed. Bridges must keep forwarding
+/// transactions for devices behind them. This cannot constrain a malicious
+/// device without an IOMMU.
+pub fn quarantine_bus_masters() -> Option<usize> {
+    let mut disabled = 0;
+    let mut last_bus = 0u16;
+    let mut bus = 0u16;
+    while bus <= last_bus {
+        for slot in 0..32u32 {
+            let mut functions = 1;
+            let mut function = 0;
+            while function < functions {
+                let device = Device { address: 0x8000_0000 | (u32::from(bus) << 16)
+                    | (slot << 11) | (function << 8) };
+                if device.read(0) as u16 != 0xffff {
+                    if function == 0 && device.read(0x0c) & 0x0080_0000 != 0 { functions = 8; }
+                    let class = device.read(8);
+                    if class >> 16 == 0x0604 {
+                        last_bus = last_bus.max(((device.read(0x18) >> 16) & 255) as u16);
+                    } else if class >> 24 != 0x06 {
+                        let command = device.read(4) as u16;
+                        if command & 4 != 0 {
+                            out32(0xcf8, device.address | 4);
+                            out16(0xcfc, command & !4);
+                            if device.read(4) & 4 != 0 { return None; }
+                            disabled += 1;
+                        }
+                    }
+                }
+                function += 1;
+            }
+        }
+        bus += 1;
+    }
+    Some(disabled)
+}
+
 pub fn find(class: u8, subclass: u8, interface: u8) -> Option<Device> {
     let mut last_bus = 0u16;
     let mut bus = 0u16;

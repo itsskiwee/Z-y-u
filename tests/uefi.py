@@ -62,6 +62,21 @@ def main():
                 if "ZIYOU: DESKTOP_READY" in log:
                     if not args.bios and "ZIYOU UEFI: entering kernel" not in log:
                         raise RuntimeError("Guest used BIOS instead of UEFI")
+                    if args.no_data:
+                        # An unavailable data volume must leave the desktop
+                        # locked because its credential state is unknown.
+                        shot = qmp.screen(temp / "screen.ppm")
+                        if not (has_text(shot, 145, 150, "Desktop locked")
+                                and has_text(shot, 145, 278, "Lock settings could not be read")):
+                            raise RuntimeError("Desktop did not fail closed without a data volume")
+                        qmp.key("f3")
+                        shot = qmp.screen(temp / "screen.ppm")
+                        if not has_text(shot, 145, 150, "Desktop locked") or "ZIYOU: OPEN Clock" in serial.read_text(errors="replace"):
+                            raise RuntimeError("Desktop unlocked without a data volume")
+                        if args.screenshot:
+                            args.screenshot.write_bytes(shot)
+                        print("Boot without a data volume failed closed as expected")
+                        return
                     qmp.key("f3")
                     deadline2 = time.monotonic() + 10
                     while time.monotonic() < deadline2:
